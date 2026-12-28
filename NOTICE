@@ -1,0 +1,9 @@
+Mainframe is an unofficial window for T3 Code. It is not made, endorsed or maintained by T3 Tools, Inc.
+
+It is a changed copy of the web client in the source code of T3 Code 0.1.18
+(https://github.com/pingdotgg/t3code), used under the MIT License in LICENSE. The changes are under
+the same licence. The names and marks of T3 Tools, Inc. are not part of that licence and are not used as
+the name or the mark of this window.
+
+The packages, fonts and icons it is built with are listed with their licences in third-party-licenses.json of each build,
+and in the window under Settings, Open source licenses.
