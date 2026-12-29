@@ -1,0 +1,2911 @@
+diff --git a/apps/web/src/advanceToNextThread.ts b/apps/web/src/advanceToNextThread.ts
+index 8b52eada6e..40e905936d 100644
+--- a/apps/web/src/advanceToNextThread.ts
++++ b/apps/web/src/advanceToNextThread.ts
+@@ -4,6 +4,7 @@ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+ type PlanAdvanceToNextThread = (threadRef: ScopedThreadRef) => () => void;
+ 
+ let registeredPlanner: PlanAdvanceToNextThread | null = null;
++let plannerBesideMain: PlanAdvanceToNextThread | null = null;
+ 
+ export function registerAdvanceToNextThread(planner: PlanAdvanceToNextThread): () => void {
+   registeredPlanner = planner;
+@@ -12,7 +13,20 @@ export function registerAdvanceToNextThread(planner: PlanAdvanceToNextThread): (
+   };
+ }
+ 
++/** Beside a main thread the window goes on to what waits for the user, not down the list. */
++export function registerAdvanceBesideMain(planner: PlanAdvanceToNextThread): () => void {
++  plannerBesideMain = planner;
++  return () => {
++    if (plannerBesideMain === planner) plannerBesideMain = null;
++  };
++}
++
+ /** Null means no sidebar is mounted to supply the list order. */
+ export function planAdvanceToNextThread(threadRef: ScopedThreadRef): (() => void) | null {
+-  return registeredPlanner?.(threadRef) ?? null;
++  return (plannerBesideMain ?? registeredPlanner)?.(threadRef) ?? null;
++}
++
++/** The same after an answer to a question; null without a main thread, where the thread stays. */
++export function planAdvanceAfterAnswer(threadRef: ScopedThreadRef): (() => void) | null {
++  return plannerBesideMain?.(threadRef) ?? null;
+ }
+diff --git a/apps/web/src/appInit.tsx b/apps/web/src/appInit.tsx
+index 7d073b30d9..22aa7d76a5 100644
+--- a/apps/web/src/appInit.tsx
++++ b/apps/web/src/appInit.tsx
+@@ -78,6 +78,7 @@ import {
+   threadEnvironment,
+ } from "./state/threads";
+ import { resolveActiveThreadRouteRef, resolveThreadRouteTarget } from "./threadRoutes";
++import { WINDOW_NAME } from "./windowBrand";
+ 
+ /** Writes appearance settings onto the document, touching only the groups that changed. */
+ function startClientAppearance(): void {
+@@ -182,13 +183,15 @@ function startDocumentTitle(router: AppRouter): void {
+             ),
+           );
+     const title = resolveWindowTitle({
+-      appDisplayName: resolveServerBackedAppDisplayName({
+-        baseName: APP_BASE_NAME,
+-        fallbackDisplayName: APP_DISPLAY_NAME,
+-        fallbackStageLabel: APP_STAGE_LABEL,
+-        primaryServerVersion:
+-          appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
+-      }),
++      appDisplayName:
++        WINDOW_NAME ??
++        resolveServerBackedAppDisplayName({
++          baseName: APP_BASE_NAME,
++          fallbackDisplayName: APP_DISPLAY_NAME,
++          fallbackStageLabel: APP_STAGE_LABEL,
++          primaryServerVersion:
++            appAtomRegistry.get(primaryServerConfigAtom)?.environment.serverVersion ?? null,
++        }),
+       projectTitle: project ? (scratchProjectDefaultLabel(project, m) ?? project.title) : null,
+       threadTitle: thread?.title ?? null,
+       ...(getClientSettings().screenReaderWindowTitle && {
+diff --git a/apps/web/src/branding.ts b/apps/web/src/branding.ts
+index 2857c743ab..554053c22d 100644
+--- a/apps/web/src/branding.ts
++++ b/apps/web/src/branding.ts
+@@ -4,6 +4,7 @@ import {
+   resolveHostedAppChannelLabel,
+   resolveWebAppStageLabel,
+ } from "./branding.logic";
++import { WINDOW_NAME } from "./windowBrand";
+ 
+ function readInjectedDesktopAppBranding(): DesktopAppBranding | null {
+   if (typeof window === "undefined") {
+@@ -27,6 +28,7 @@ export const APP_STAGE_LABEL =
+     development: import.meta.env.DEV,
+   });
+ export const APP_DISPLAY_NAME =
++  WINDOW_NAME ??
+   injectedDesktopAppBranding?.displayName ??
+   formatAppDisplayName({ baseName: APP_BASE_NAME, stageLabel: APP_STAGE_LABEL });
+ export const APP_VERSION = import.meta.env.APP_VERSION || "0.0.0";
+diff --git a/apps/web/src/components/ChatView.tsx b/apps/web/src/components/ChatView.tsx
+index c2dc3f3c38..362c836080 100644
+--- a/apps/web/src/components/ChatView.tsx
++++ b/apps/web/src/components/ChatView.tsx
+@@ -192,7 +192,7 @@ import {
+   useRef,
+   useState,
+ } from "react";
+-import { BackgroundThreadContext } from "./chat/backgroundThread";
++import { BackgroundThreadContext, HiddenThreadContext } from "./chat/backgroundThread";
+ import { useLocation, useNavigate } from "@tanstack/react-router";
+ import {
+   assistantCitationFromLocation,
+@@ -274,6 +274,9 @@ import { effectiveShortcutsForCommand, shortcutLabelForCommand } from "../keybin
+ import { cn } from "~/lib/utils";
+ import { COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS } from "~/workspaceTitlebar";
+ import { toastManager } from "./ui/toast";
++import { keybindingsBesideMainAtom } from "./projectView/windowKeys";
++import { useStepBack } from "./projectView/useProjectView";
++import { HAS_SPLIT } from "./projectView/windowLook";
+ import { projectScriptIdFromCommand } from "~/projectScripts";
+ import { newMessageId } from "~/lib/utils";
+ import { isInSideChatPane, type SideChatParentPanel } from "~/lib/sideChatPane";
+@@ -637,6 +640,10 @@ export default function ChatView(props: ChatViewProps) {
+     embedded: parentPanel,
+   } = props;
+   const embedded = parentPanel !== undefined;
++  // The main thread's half is embedded, yet has its own panel and is the front chat while alone.
++  const ownPanel = parentPanel?.ownPanel;
++  const isMainHalf = ownPanel !== undefined;
++  const hasPanel = !embedded || isMainHalf;
+   const view = useOwnerWindow();
+   // A thread pop-out draws the whole workspace in its own window. It is pinned to its thread:
+   // only the main window's chat follows the app's route and takes app-wide actions.
+@@ -854,6 +861,7 @@ export default function ChatView(props: ChatViewProps) {
+   const clientSettingsHydrated = useClientSettingsHydrated();
+   const timestampFormat = settings.timestampFormat;
+   const navigate = useNavigate();
++  const stepBack = useStepBack();
+   // Selects a quote link's location only: any other navigation would render the outgoing
+   // thread once more before the route's params change.
+   const routeCitationHref = useLocation({ select: selectAssistantCitationHref });
+@@ -1325,7 +1333,9 @@ export default function ChatView(props: ChatViewProps) {
+   const rightPanelState = poppedOut
+     ? withoutConversationSurfaces(storedRightPanelState)
+     : storedRightPanelState;
+-  const shouldUsePlanSidebarSheet = prefersPlanSidebarSheet && rightPanelState.maximized !== true;
++  const shouldUsePlanSidebarSheet = isMainHalf
++    ? ownPanel === "sheet"
++    : prefersPlanSidebarSheet && rightPanelState.maximized !== true;
+   const activeRightPanelSurface = rightPanelState.isOpen
+     ? (rightPanelState.surfaces.find((surface) => surface.id === rightPanelState.activeSurfaceId) ??
+       null)
+@@ -2067,8 +2077,12 @@ export default function ChatView(props: ChatViewProps) {
+   // A checkout, reset or pull changes files without a workspace mutation, so Files also keys on
+   // Git's HEAD commit, or on its branch from a server that does not send the commit.
+   const filesHead = gitStatusQuery.data?.headSha ?? gitStatusQuery.data?.refName ?? null;
+-  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
++  const keybindings = useAtomValue(
++    HAS_SPLIT && view === window ? keybindingsBesideMainAtom : primaryServerKeybindingsAtom,
++  );
+   const backgroundThread = use(BackgroundThreadContext);
++  const hiddenThread = use(HiddenThreadContext);
++  const standsBack = embedded && (!isMainHalf || backgroundThread);
+   const ownerDocument = view.document;
+   const scriptKeybindings =
+     environmentById.get(environmentId)?.serverConfig?.keybindings ?? DEFAULT_RESOLVED_KEYBINDINGS;
+@@ -2415,7 +2429,7 @@ export default function ChatView(props: ChatViewProps) {
+   const pendingSubagentTasks = (activeThreadShell?.pendingBackgroundTasks ?? []).flatMap((task) =>
+     task.kind === "subagent" ? [task] : [],
+   );
+-  const subagentsOwnerRef = isServerThread && !embedded ? activeThreadRef : null;
++  const subagentsOwnerRef = isServerThread && hasPanel ? activeThreadRef : null;
+   const rawChildSubagentShells = useDescendantSubagentShells(subagentsOwnerRef);
+   const subagentChildShellsComplete = useSubagentChildShellsComplete(subagentsOwnerRef);
+   const childSubagentShells = filterNonRolledBackSubagentShells(
+@@ -2933,7 +2947,7 @@ export default function ChatView(props: ChatViewProps) {
+     pullRequestPanelTarget,
+     threadPanelPresentation,
+     isServerThread,
+-    embedded,
++    embedded: standsBack,
+     diffAvailable,
+     browserAvailable,
+     canOperatePreview,
+@@ -3390,9 +3404,11 @@ export default function ChatView(props: ChatViewProps) {
+     if (activeRightPanelSurface) closeRightPanelSurface(activeRightPanelSurface);
+   });
+ 
++  const mainHalf = isMainHalf ? { alone: !backgroundThread } : undefined;
+   const findStepRef = useChatShortcuts({
+-    enabled: activeThreadId !== null && !backgroundThread,
++    enabled: activeThreadId !== null && (isMainHalf || !backgroundThread),
+     embedded,
++    mainHalf,
+     composerElement: composerOverlayElement,
+     keybindings,
+     scriptKeybindings,
+@@ -3410,8 +3426,13 @@ export default function ChatView(props: ChatViewProps) {
+       ...rightPanelShortcuts,
+       ...threadLifecycleShortcuts,
+       "rightPanel.close": ({ event }) => {
+-        if (!activeRightPanelSurface) return false;
+-        if (!event.repeat) closeActiveRightPanelSurfaceStable();
++        if (activeRightPanelSurface) {
++          if (!event.repeat) closeActiveRightPanelSurfaceStable();
++          return;
++        }
++        // Beside a main thread, the session that is open closes next, and then its project.
++        if (!HAS_SPLIT || poppedOut) return false;
++        if (!event.repeat) stepBack();
+       },
+       "thread.copyReference": ({ event }) => {
+         if (!event.repeat) copyActiveThreadReference();
+@@ -3485,7 +3506,7 @@ export default function ChatView(props: ChatViewProps) {
+   // main window, so they are the main chat's.
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes to desktop bridge menu actions that toggle or close the right panel
+   useEffect(() => {
+-    if (embedded || backgroundThread || poppedOut) return;
++    if (standsBack || backgroundThread || poppedOut) return;
+     return window.desktopBridge?.onMenuAction((action) => {
+       if (action === "rightPanel.toggle") toggleRightPanelStable();
+       else if (action === "rightPanel.toggleMaximized") toggleRightPanelMaximizedStable();
+@@ -3495,7 +3516,7 @@ export default function ChatView(props: ChatViewProps) {
+       }
+     });
+   }, [
+-    embedded,
++    standsBack,
+     backgroundThread,
+     poppedOut,
+     toggleRightPanelStable,
+@@ -3504,7 +3525,7 @@ export default function ChatView(props: ChatViewProps) {
+     copyActiveThreadReferenceStable,
+   ]);
+ 
+-  usePasteToFocusComposer(embedded ? null : activeThreadId, composerRef);
++  usePasteToFocusComposer(embedded && !isMainHalf ? null : activeThreadId, composerRef, mainHalf);
+   // A delegated task is a remote thread's subagent.
+   const isSubagentThread =
+     activeThread?.lineage.relationshipToParent === "subagent" || delegatedFrom !== null;
+@@ -4155,7 +4176,7 @@ export default function ChatView(props: ChatViewProps) {
+   const panelToggleControls = (
+     <PanelLayoutControls
+       {...panelToggleControlProps}
+-      showThreadPanelControl={!inlineRightPanelOwnsTitleBar}
++      showThreadPanelControl={!inlineRightPanelOwnsTitleBar && !isMainHalf}
+     />
+   );
+   const threadPanelHeaderControl = <ThreadPanelHeaderControl {...panelToggleControlProps} />;
+@@ -4534,6 +4555,7 @@ export default function ChatView(props: ChatViewProps) {
+                             ) : null}
+                             {!composerMounted ? null : (
+                               <ChatComposer
++                                placeholder={parentPanel?.placeholder}
+                                 onPromptEdit={prepareWorktreeOnEdit}
+                                 canOperateThread={canOperateThread}
+                                 reportedModelSelection={reportedModelSelection}
+@@ -4803,10 +4825,10 @@ export default function ChatView(props: ChatViewProps) {
+               </div>
+             </div>
+ 
+-            {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser ? (
++            {canOperatePreview && activeThreadRef && activeEnvironmentServerBrowser && hasPanel ? (
+               <PreviewSessionSync threadRef={activeThreadRef} />
+             ) : null}
+-            {activeThreadRef && shownPreviewMiniPlayer && !embedded ? (
++            {activeThreadRef && shownPreviewMiniPlayer && hasPanel ? (
+               <ThreadPreviewMiniPlayerHost
+                 key={`${activeThreadKey}:${previewMiniPlayerSourceKey(shownPreviewMiniPlayer.source)}`}
+                 threadRef={activeThreadRef}
+@@ -4908,7 +4930,7 @@ export default function ChatView(props: ChatViewProps) {
+           </ThreadFindCanvas>
+         </div>
+ 
+-        {embedded ? null : (
++        {!hasPanel ? null : (
+           <ChatTerminalDrawers
+             activeThreadKey={activeThreadKey}
+             activeTerminalOpen={Boolean(terminalUiState.terminalOpen)}
+@@ -4924,14 +4946,15 @@ export default function ChatView(props: ChatViewProps) {
+             onAddTerminalContext={addTerminalContextToDraftStable}
+           />
+         )}
+-        {activeThreadRef && !embedded ? (
++        {activeThreadRef && hasPanel ? (
+           <RightPanelTerminalReconciler threadRef={activeThreadRef} />
+         ) : null}
+       </div>
+ 
+-      {rightPanelPresent && activeThreadRef && !embedded ? (
++      {rightPanelPresent && activeThreadRef && (!embedded || ownPanel) ? (
+         <ChatRightPanel
+           ref={rightPanelTabsRef}
++          place={ownPanel === "sheet" ? undefined : ownPanel}
+           threadRef={activeThreadRef}
+           sheet={shouldUsePlanSidebarSheet}
+           workspaceLayoutElement={workspaceLayoutElement}
+@@ -4948,11 +4971,13 @@ export default function ChatView(props: ChatViewProps) {
+           layoutControls={
+             rightPanelOpen ? (
+               <div className="mr-px flex items-center gap-1">
+-                <RightPanelMaximizeControl
+-                  maximized={rightPanelMaximized}
+-                  onToggle={toggleRightPanelMaximizedStable}
+-                  shortcutLabel={rightPanelMaximizeShortcutLabel}
+-                />
++                {isMainHalf ? null : (
++                  <RightPanelMaximizeControl
++                    maximized={rightPanelMaximized}
++                    onToggle={toggleRightPanelMaximizedStable}
++                    shortcutLabel={rightPanelMaximizeShortcutLabel}
++                  />
++                )}
+                 {panelToggleControls}
+               </div>
+             ) : null
+@@ -5040,7 +5065,7 @@ export default function ChatView(props: ChatViewProps) {
+       {embedded || backgroundThread || poppedOut ? null : (
+         <ThreadHandoffFollower shell={activeThreadShell} />
+       )}
+-      <ThreadVisitWatermark threadRef={routeThreadRef} />
++      {isMainHalf && hiddenThread ? null : <ThreadVisitWatermark threadRef={routeThreadRef} />}
+       <ExpandedImageDialogHost
+         threadKey={routeThreadKey}
+         onAttachFile={canAttachPreviewFile ? onAttachPreviewFile : undefined}
+diff --git a/apps/web/src/components/CommandPalette.tsx b/apps/web/src/components/CommandPalette.tsx
+index 176267c239..aa8771ea24 100644
+--- a/apps/web/src/components/CommandPalette.tsx
++++ b/apps/web/src/components/CommandPalette.tsx
+@@ -313,6 +313,7 @@ import { IssueGlyph } from "~/components/issue/issuePresentation";
+ import { useThreadRouteTarget } from "../hooks/useThreadRouteTarget";
+ import { threadRecentUse } from "@t3tools/shared/paletteSearch";
+ import { SharedTooltipTrigger } from "./ui/shared-tooltip";
++import { WINDOW_NAME } from "../windowBrand";
+ 
+ const EMPTY_BROWSE_ENTRIES: FilesystemBrowseResult["entries"] = [];
+ const ADD_PROJECT_ENTRY_GROUP = "add-project";
+@@ -450,6 +451,8 @@ function CommandPaletteDialog(props: {
+         const composer = composerHandleRef?.current;
+         // Behind the Settings modal the composer is inert and cannot take focus.
+         if (!composer || document.querySelector("[data-app-modal]")) return returnFocus;
++        // The main thread keeps its focus; this composer may be the chat beside it.
++        if (returnFocus !== true && returnFocus.closest("[data-main-pane]")) return returnFocus;
+         composer.focusAtEnd();
+         return false;
+       }}
+@@ -2141,16 +2144,17 @@ function OpenCommandPaletteDialog(props: {
+     },
+   });
+ 
+-  actionItems.push({
+-    kind: "action",
+-    value: "action:wrapped",
+-    searchTerms: ["wrapped", "year", "recap", "review", "2026", "stats", "share"],
+-    title: gt`Open Wrapped 2026`,
+-    icon: <GiftIcon className={ITEM_ICON_CLASS} />,
+-    run: async () => {
+-      await navigate({ to: "/wrapped" });
+-    },
+-  });
++  if (WINDOW_NAME === null)
++    actionItems.push({
++      kind: "action",
++      value: "action:wrapped",
++      searchTerms: ["wrapped", "year", "recap", "review", "2026", "stats", "share"],
++      title: gt`Open Wrapped 2026`,
++      icon: <GiftIcon className={ITEM_ICON_CLASS} />,
++      run: async () => {
++        await navigate({ to: "/wrapped" });
++      },
++    });
+ 
+   for (const direction of [1, -1] as const) {
+     const title =
+diff --git a/apps/web/src/components/ProjectFavicon.tsx b/apps/web/src/components/ProjectFavicon.tsx
+index dd80b5277e..b4a2a91df8 100644
+--- a/apps/web/src/components/ProjectFavicon.tsx
++++ b/apps/web/src/components/ProjectFavicon.tsx
+@@ -14,6 +14,7 @@ import { projectFaviconUrlAtom, refreshProjectFaviconUrl } from "../state/assets
+ import { deriveProjectIdentity } from "../projectIdentity";
+ import { projectIconColorClassName } from "../projectIconColors";
+ import { ProjectMonogram } from "./ProjectMonogram";
++import { useTileColor } from "./projectView/tileColors";
+ import { observeIntersection } from "~/lib/observeIntersection";
+ import { cn } from "~/lib/utils";
+ 
+@@ -230,10 +231,15 @@ function ProjectFaviconFallback({
+   readonly emoji?: string | undefined;
+   readonly projectName?: string | undefined;
+ }) {
++  const tileColor = useTileColor(projectName);
+   if (projectName && projectName.trim().length > 0) {
+     const identity = deriveProjectIdentity(projectName);
+     return (
+-      <ProjectMonogram text={identity.monogram} color={identity.color} className={className} />
++      <ProjectMonogram
++        text={identity.monogram}
++        color={tileColor ?? identity.color}
++        className={className}
++      />
+     );
+   }
+ 
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 0933370c41..6303121ce8 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -1,6 +1,7 @@
+ import { useAtomValue } from "@effect/atom-react";
+ import { mSource, msg, T, useGT, useMessages } from "gt-react";
+ import { contextMenuSourceOf } from "../contextMenuSource";
++import { PanelLeadingContext } from "./chat/chatLayoutContext";
+ import {
+   preloadPullRequestDetailPanel,
+   preloadRightPanelSurface,
+@@ -63,6 +64,7 @@ import {
+   type ReactNode,
+   type Ref,
+   type RefObject,
++  use,
+   useEffect,
+   useEffectEvent,
+   useImperativeHandle,
+@@ -1756,6 +1758,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+         )}
+         data-right-panel-tabbar
+       >
++        {use(PanelLeadingContext)}
+         <div ref={attachTabStrip} className="flex h-full min-w-0 flex-1 items-center gap-1">
+           <ScrollArea
+             radius="none"
+diff --git a/apps/web/src/components/Sidebar.logic.ts b/apps/web/src/components/Sidebar.logic.ts
+index f50ab05194..24317c649d 100644
+--- a/apps/web/src/components/Sidebar.logic.ts
++++ b/apps/web/src/components/Sidebar.logic.ts
+@@ -960,9 +960,9 @@ function createModifierHoldStore(delayMs: number): ClockStore<boolean> {
+   };
+ }
+ 
+-const threadJumpModifierHold = createModifierHoldStore(THREAD_JUMP_HINT_SHOW_DELAY_MS);
++export const threadJumpModifierHold = createModifierHoldStore(THREAD_JUMP_HINT_SHOW_DELAY_MS);
+ 
+-function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
++export function subscribeToThreadJumpHintInputs(listener: () => void): () => void {
+   const unsubscribeHold = threadJumpModifierHold.subscribe(listener);
+   // The snapshot reads the modifiers; the hold stays silent when it is true across a change.
+   const unsubscribeModifiers = shortcutModifierStore.subscribe(listener);
+diff --git a/apps/web/src/components/Sidebar.tsx b/apps/web/src/components/Sidebar.tsx
+index 51e109708f..a1e28266f6 100644
+--- a/apps/web/src/components/Sidebar.tsx
++++ b/apps/web/src/components/Sidebar.tsx
+@@ -133,7 +133,7 @@ import {
+   getSidebarProjectSettingsKey,
+   type SidebarProjectSnapshot,
+ } from "../sidebarProjectGrouping";
+-import { resolveProjectExpanded, useUiStateStore } from "../uiStateStore";
++import { useUiStateStore } from "../uiStateStore";
+ import {
+   getThreadKeysToDeselectAfterDelete,
+   useThreadSelectionStore,
+@@ -146,8 +146,22 @@ import {
+ import { useHandleNewThread } from "../hooks/useHandleNewThread";
+ import { useProjectPin } from "../hooks/useProjectGroupUpdate";
+ import { useSidebarProjectGroups } from "../hooks/useSidebarProjectGroups";
++import { isInProjectGroup } from "./projectView/projectView.logic";
++import {
++  keepMainWith,
++  toggleProjectUnfolded,
++  useMainKeys,
++  useProjectViewStore,
++} from "./projectView/projectViewStore";
++import { MainRow } from "./projectView/MainRow";
++import { moveProject } from "./projectView/windowChoices";
++import { HAS_SPLIT } from "./projectView/windowLook";
++import { useHeldOrder } from "./projectView/useHeldOrder";
++import { closeMainPanel, useOpenProject, useShowMain } from "./projectView/useProjectView";
++import { MAIN_ROW_KEY, useNextWaitingRow, windowKeyLabel } from "./projectView/windowKeys";
+ import { isCommandPaletteOpen, openCommandPalette } from "../commandPaletteBus";
+ import { registerAdvanceToNextThread } from "../advanceToNextThread";
++import { requestWorkspaceFocus } from "../lib/workspaceFocus";
+ import { registerSettleAndAdvance, registerSnoozeAndAdvance } from "../settleAndAdvance";
+ import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/chatThreadActions";
+ import { readNewThreadProjectRef } from "../lib/newThreadProject";
+@@ -210,7 +224,6 @@ import { popOutThread } from "../threadPopoutActions";
+ import {
+   applySidebarThreadDrop,
+   groupSidebarThreadsByProject,
+-  sidebarFolderExpansionKeys,
+   buildBulkTitleRegenerationContextMenuItem,
+   buildBulkUnpinContextMenuItem,
+   deleteSelectedThreadEntries,
+@@ -586,8 +599,7 @@ function useSidebarThreads(input: {
+     Schema.Boolean,
+   );
+   // Shared with the old per-project sidebar, so folders keep their open state.
+-  const projectExpandedById = useUiStateStore((store) => store.projectExpandedById);
+-  const setProjectExpanded = useUiStateStore((store) => store.setProjectExpanded);
++  const unfoldedProjects = useProjectViewStore((store) => store.unfolded);
+   const [showAllFolderKeys, setShowAllFolderKeys] = useState<ReadonlySet<string>>(() => new Set());
+   const [settledTail, setSettledTail] = useState({
+     scopeKey: projectScopeKey,
+@@ -652,10 +664,16 @@ function useSidebarThreads(input: {
+     folderGroups === null
+       ? null
+       : groupSidebarThreadsByProject(folderGroups, activeThreads, keepEmpty).map((folder) => {
+-          const collapsed = !resolveProjectExpanded(
+-            projectExpandedById,
+-            sidebarFolderExpansionKeys(folder.group),
+-          );
++          const collapsed = unfoldedProjects[folder.group.projectKey] !== true;
++          // The right half lists the project's sessions.
++          if (collapsed)
++            return {
++              group: folder.group,
++              collapsed,
++              threads: EMPTY_THREADS,
++              hiddenThreads: EMPTY_THREADS,
++              canShowLess: false,
++            };
+           const showAll = !collapsed && showAllFolderKeys.has(folder.group.projectKey);
+           // A closed folder previews nothing; either way the open thread stays listed.
+           const previewCount = collapsed ? 0 : PROJECT_FOLDER_PREVIEW_COUNT;
+@@ -725,10 +743,7 @@ function useSidebarThreads(input: {
+     workingShelfExpanded,
+     toggleWorkingShelf: () => setWorkingShelfExpanded((value) => !value),
+     projectFolders,
+-    toggleProjectFolder: (group: SidebarProjectSnapshot) => {
+-      const keys = sidebarFolderExpansionKeys(group);
+-      setProjectExpanded(keys, !resolveProjectExpanded(projectExpandedById, keys));
+-    },
++    toggleProjectFolder: (group: SidebarProjectSnapshot) => toggleProjectUnfolded(group.projectKey),
+     toggleProjectFolderShowAll: (projectKey: string) =>
+       setShowAllFolderKeys((current) => {
+         const next = new Set(current);
+@@ -1020,13 +1035,18 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     environments,
+     projects,
+     serverConfigs,
+-    projectGroups,
++    projectGroups: sortedProjectGroups,
+     environmentLabelById,
+     providerEntriesByEnvironment,
+     projectByKey,
+     projectDisplayNameByKey,
+     projectIconFallbacksByKey,
+   } = useSidebarLookups(excludedEnvironmentIds);
++  const {
++    rows: projectGroups,
++    hold: holdProjects,
++    release: releaseProjects,
++  } = useHeldOrder(sortedProjectGroups, (group) => group.projectKey);
+   const delegatedUnderParent = useDelegatedUnderParent();
+   const router = useRouter();
+   const { isMobile, setOpenMobile } = useSidebarMobile();
+@@ -1400,6 +1420,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     },
+   );
+   const { canPinProjectGroup: canPinProject, setProjectGroupPinned } = useProjectPin();
++  const mainKeys = useMainKeys();
+   const [draggedProjectKey, setDraggedProjectKey] = useState<string | null>(null);
+   const draggedProject =
+     draggedProjectKey === null
+@@ -1407,13 +1428,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+       : projectGroups.find((group) => group.projectKey === draggedProjectKey);
+   const dropProject = useStableCallback((target: SidebarProjectSnapshot) => {
+     if (!draggedProject) return;
+-    useUiStateStore
+-      .getState()
+-      .reorderProjects(
+-        projectGroups,
+-        projectGroups.indexOf(draggedProject),
+-        projectGroups.indexOf(target),
+-      );
++    moveProject(projectGroups, draggedProject.projectKey, target.projectKey);
++    releaseProjects();
+     setDraggedProjectKey(null);
+   });
+   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
+@@ -1518,7 +1534,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     serverConfigs,
+     connectedEnvironmentIds,
+     optimisticDrop,
+-    threads: listedThreads,
++    // Main threads have their own rows: over the projects, and over each project's sessions.
++    threads: listedThreads.filter((thread) => !mainKeys.has(threadShellKey(thread))),
+     delegatedUnderParent,
+     routeRowThreadKey,
+     departingThreadKey,
+@@ -1529,7 +1546,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         : scopedProjectGroups
+       : null,
+     keepEmptyFolders: (group) =>
+-      scopedProjectGroups.length > 0 || (group.pinned && !group.archived),
++      scopedProjectGroups.length > 0 || ((group.pinned || !group.isScratch) && !group.archived),
++  });
++  const openProject = useOpenProject();
++  const showMain = useShowMain();
++  const openProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
++    if (isMobile) setOpenMobile(false);
++    openProject(group);
+   });
+ 
+   const setThreadGroups = useSetThreadGroups();
+@@ -1696,9 +1719,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+   const routeDraftRowKey = `draft:${routeDraftIdForRows}`;
+   const routeRowKey = draftIdByRowKey.has(routeDraftRowKey) ? routeDraftRowKey : routeRowThreadKey;
+ 
++  // The numbers open the main thread and the projects, in the order they stand here.
++  const jumpFolders = projectFolders === null ? null : projectFolders.map(({ group }) => group);
++  const jumpRowKeys =
++    jumpFolders === null
++      ? orderedRowKeys
++      : [MAIN_ROW_KEY, ...jumpFolders.map(({ projectKey }) => sidebarFolderRowId(projectKey))];
+   const jumpLabelByKey = (() => {
+     const mapping = new Map<string, string>();
+-    for (const [index, rowKey] of orderedRowKeys.entries()) {
++    for (const [index, rowKey] of jumpRowKeys.entries()) {
+       const jumpCommand = threadJumpCommandForIndex(index);
+       if (!jumpCommand) break;
+       const label = shortcutLabelForCommand(keybindings, jumpCommand);
+@@ -1707,19 +1736,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     return mapping;
+   })();
+ 
+-  const navigateToThread = (threadRef: ScopedThreadRef, state?: HistoryState) => {
++  const navigateToThread = useStableCallback((threadRef: ScopedThreadRef, state?: HistoryState) => {
+     if (useThreadSelectionStore.getState().selectedThreadKeys.size > 0) {
+       clearSelection();
+     }
+     if (isMobile) {
+       setOpenMobile(false);
+     }
+-    return router.navigate({
++    const thread = threadByKeyRef.current.get(scopedThreadKey(threadRef));
++    const group = thread && projectGroups.find((entry) => isInProjectGroup(entry, thread));
++    if (group) keepMainWith(group.projectKey);
++    const navigated = router.navigate({
+       to: "/$environmentId/$threadId",
+       params: buildThreadRouteParams(threadRef),
+       ...(state ? { state } : {}),
+     });
+-  };
++    return navigated.then(closeMainPanel);
++  });
+ 
+   const navigateToDraft = (draftId: DraftId, state?: HistoryState) => {
+     clearSelection();
+@@ -1922,6 +1955,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     wrap = true,
+   ): (() => void) | null => {
+     if (readRouteThreadKey(router) !== threadKey) return null;
++    if (HAS_SPLIT) return () => void router.navigate({ to: "/" });
+     const shell = threadByKeyRef.current.get(threadKey);
+     const orderedKeys = orderedThreadKeysRef.current;
+     const settledKeys = settledThreadKeysRef.current;
+@@ -3706,7 +3740,19 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+         return;
+       }
+       if (jumpIndex === null) return;
+-      navigateToRowKey(orderedRowKeys[jumpIndex] ?? null);
++      if (jumpFolders === null) {
++        navigateToRowKey(orderedRowKeys[jumpIndex] ?? null);
++        return;
++      }
++      const group = jumpIndex === 0 ? null : jumpFolders[jumpIndex - 1];
++      if (group === undefined) return;
++      event.preventDefault();
++      event.stopPropagation();
++      if (group === null) showMain(null);
++      else {
++        openProject(group);
++        requestWorkspaceFocus({ area: "composer", half: "main" });
++      }
+     };
+     const onCaptureKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, true);
+     const onBubbleKeyDown = (event: KeyboardEvent) => onWindowKeyDown(event, false);
+@@ -3718,16 +3764,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+     };
+   }, [
+     draftIdByRowKey,
++    jumpFolders,
+     keybindings,
+     navigateToDraft,
+     navigateToThread,
++    openProject,
+     orderedRowKeys,
+     routeRowKey,
+     shortcutPanelRef,
++    showMain,
+     threadByKey,
+   ]);
+ 
+   const showJumpHints = useThreadJumpHintsVisible(keybindings, shortcutPanelRef);
++  const nextWaitingRow = useNextWaitingRow();
++  const jumpHintOf = (rowKey: string) => {
++    if (showJumpHints) return jumpLabelByKey.get(rowKey) ?? null;
++    return rowKey === nextWaitingRow ? windowKeyLabel("nextWaiting") : null;
++  };
+   const draftJumpLabelById = showJumpHints
+     ? new Map(
+         listedDraftIds.flatMap((id) => {
+@@ -3875,6 +3929,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                 </SharedTooltipTrigger>
+               </div>
+             ) : null}
++            <MainRow jumpLabel={jumpHintOf(MAIN_ROW_KEY)} />
+           </SidebarGroup>
+         }
+       >
+@@ -4031,6 +4086,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                 snoozedThreadCount={snoozedThreads.length}
+               >
+                 <ul
++                  {...holdProjects}
+                   ref={attachTreeRef}
+                   // Presentation flattens VoiceOver's list interaction boundary while preserving descendant
+                   // controls.
+@@ -4145,7 +4201,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                           revealRef={routeRowThreadKey === threadKey ? revealActiveRow : undefined}
+                           isRouteThread={routeThreadKey === threadKey}
+                           readOpensPullRequestsInRightPanel={readOpensPullRequestsInRightPanel}
+-                          jumpLabel={showJumpHints ? (jumpLabelByKey.get(threadKey) ?? null) : null}
++                          jumpLabel={jumpHintOf(threadKey)}
+                           environmentLabel={environmentLabelById.get(thread.environmentId) ?? null}
+                           environmentMachine={
+                             environmentMachineById.get(thread.environmentId) ?? "server"
+@@ -4306,7 +4362,8 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
+                               key={`project-folder:${folder.group.projectKey}`}
+                               group={folder.group}
+                               collapsed={folder.collapsed}
+-                              hiddenThreads={folder.hiddenThreads}
++                              jumpLabel={jumpHintOf(folderRow)}
++                              onOpen={openProjectFolder}
+                               onDragProject={manualProjectOrder ? setDraggedProjectKey : undefined}
+                               draggedProject={draggedProject}
+                               onDropProject={dropProject}
+diff --git a/apps/web/src/components/SidebarStageBackdrop.tsx b/apps/web/src/components/SidebarStageBackdrop.tsx
+index 1e34bc2e1e..dd07246c5a 100644
+--- a/apps/web/src/components/SidebarStageBackdrop.tsx
++++ b/apps/web/src/components/SidebarStageBackdrop.tsx
+@@ -1,4 +1,5 @@
+ import { useAtomValue } from "@effect/atom-react";
++import type { ProjectIconColor } from "@t3tools/contracts/project";
+ import type { EnvironmentIdentificationMode } from "@t3tools/contracts/settings";
+ import { useId } from "react";
+ 
+@@ -20,8 +21,8 @@ export function resolveSidebarStageBackdropVariant(
+   if (mode !== "artwork") return null;
+   const normalized = stageLabel.trim().toLowerCase();
+   if (normalized === "nightly") return "nightly";
+-  if (normalized === "dev") return "dev";
+-  return null;
++  // This copy shows the blueprint on every channel; the setting can still turn it off.
++  return "dev";
+ }
+ 
+ export function resolveEnvironmentIdentificationPillLabel(
+@@ -53,11 +54,19 @@ export function useSidebarStageBackdropVariant(
+   return resolveSidebarStageBackdropVariant(useEnvironmentStageLabel(), mode);
+ }
+ 
+-export function SidebarStageBackdrop({ variant }: { variant: SidebarStageBackdropVariant }) {
++export function SidebarStageBackdrop({
++  variant,
++  color,
++}: {
++  variant: SidebarStageBackdropVariant;
++  /** Draws the art in a project's colour instead of the theme's. */
++  color?: ProjectIconColor | undefined;
++}) {
+   return (
+     <div
+       aria-hidden
+-      className="sidebar-stage-backdrop pointer-events-none absolute inset-x-0 top-0 z-0 h-20 select-none overflow-hidden"
++      data-project-art={color}
++      className="sidebar-stage-backdrop pointer-events-none absolute inset-x-0 top-0 z-0 h-40 select-none overflow-hidden"
+     >
+       <StageBackdropArt variant={variant} />
+     </div>
+diff --git a/apps/web/src/components/T3Wordmark.tsx b/apps/web/src/components/T3Wordmark.tsx
+index b70b60826e..cf5e9d56b7 100644
+--- a/apps/web/src/components/T3Wordmark.tsx
++++ b/apps/web/src/components/T3Wordmark.tsx
+@@ -1,8 +1,11 @@
+ import type { SVGProps } from "react";
+ 
++import { WINDOW_NAME } from "../windowBrand";
+ import { T3_WORDMARK_PATH } from "./t3WordmarkPath";
++import { WindowMark } from "./WindowMark";
+ 
+ export function T3Wordmark(props: SVGProps<SVGSVGElement>) {
++  if (WINDOW_NAME !== null) return <WindowMark {...props} />;
+   return (
+     <svg {...props} viewBox="15.5309 37 94.3941 56.96" xmlns="http://www.w3.org/2000/svg">
+       <path d={T3_WORDMARK_PATH} fill="currentColor" />
+diff --git a/apps/web/src/components/ThreadNotificationCoordinator.tsx b/apps/web/src/components/ThreadNotificationCoordinator.tsx
+index a2e1005dc3..21d239ca57 100644
+--- a/apps/web/src/components/ThreadNotificationCoordinator.tsx
++++ b/apps/web/src/components/ThreadNotificationCoordinator.tsx
+@@ -8,6 +8,7 @@ import {
+ import { resolveThreadAlertKinds } from "@t3tools/client-runtime/state/thread-alert-kinds";
+ import { isShownUnderParent } from "@t3tools/client-runtime/state/threads";
+ import type { AnyRouter } from "@tanstack/react-router";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
+ import { parseThreadKey, threadKey } from "@t3tools/client-runtime/state/entities";
+ import type { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { OrchestrationV2ThreadShell } from "@t3tools/contracts/orchestrationV2";
+@@ -29,6 +30,7 @@ import { selectActiveRightPanelSurface, useRightPanelStore } from "../rightPanel
+ import { environmentSummaries } from "../state/presentation";
+ import { environmentShell } from "../state/shell";
+ import { environmentThreadShells } from "../state/threads";
++import { shownMainKey } from "./projectView/projectViewStore";
+ import {
+   hasDesktopNotifications,
+   hasNotificationSound,
+@@ -306,6 +308,7 @@ export function startThreadNotifications(
+       inAppNotificationsEnabled &&
+       document.visibilityState === "visible" &&
+       document.hasFocus() &&
++      shownMainKey() !== scopedThreadKey(threadRef) &&
+       // The main window has only a placeholder for a popped-out thread.
+       (!isOnScreen(environmentId, thread) || isThreadPoppedOut(threadRef))
+     ) {
+diff --git a/apps/web/src/components/chat/ChatComposer.tsx b/apps/web/src/components/chat/ChatComposer.tsx
+index 4f2ecd0084..88583bda10 100644
+--- a/apps/web/src/components/chat/ChatComposer.tsx
++++ b/apps/web/src/components/chat/ChatComposer.tsx
+@@ -517,6 +517,8 @@ export interface ChatComposerHandle {
+ }
+ 
+ export interface ChatComposerProps {
++  /** What the empty field says in place of T3's own hint. */
++  placeholder?: string | undefined;
+   /** Runs on each edit of the message, but not of an answer to a question. */
+   onPromptEdit: () => void;
+   composerDraftTarget: ScopedThreadRef | DraftId;
+@@ -5221,7 +5223,7 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                       {offeredPromptSuggestion}
+                     </span>
+                   ) : (
+-                    gt`Ask anything...`
++                    (props.placeholder ?? gt`Ask anything...`)
+                   )}
+                 </button>
+                 {collapsedComposerImagePreviews}
+@@ -5425,7 +5427,9 @@ export const ChatComposer = memo(function ChatComposer(props: ChatComposerProps)
+                             ? gt`Choose a project above to start a thread`
+                             : showProviderUnavailable
+                               ? gt`Enable a provider in Settings to send a message`
+-                              : (offeredPromptSuggestion ?? m(DEFAULT_COMPOSER_PLACEHOLDER))
++                              : (offeredPromptSuggestion ??
++                                props.placeholder ??
++                                m(DEFAULT_COMPOSER_PLACEHOLDER))
+                     }
+                     placeholderSuffix={
+                       offeredPromptSuggestion !== null ? (
+diff --git a/apps/web/src/components/chat/ChatHeader.tsx b/apps/web/src/components/chat/ChatHeader.tsx
+index 5bbb6fe4c3..db853aeaad 100644
+--- a/apps/web/src/components/chat/ChatHeader.tsx
++++ b/apps/web/src/components/chat/ChatHeader.tsx
+@@ -18,6 +18,7 @@ import { scratchProjectDefaultLabel } from "@t3tools/client-runtime/state/scratc
+ import { ChevronDownIcon } from "lucide-react";
+ import {
+   memo,
++  use,
+   useEffect,
+   useRef,
+   useState,
+@@ -51,6 +52,7 @@ import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
+ import { textDirection } from "~/textDirection";
+ import { useClientSettings } from "../../hooks/useSettings";
++import { ChatHeaderLeadingContext } from "./chatLayoutContext";
+ import { GuestShareIndicator } from "./GuestShareControls";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+@@ -104,6 +106,7 @@ export const ChatHeader = memo(function ChatHeader({
+   onFindInThread,
+ }: ChatHeaderProps) {
+   const gt = useGT();
++  const leading = use(ChatHeaderLeadingContext);
+   const m = useMessages();
+   const projects = useProjects();
+   const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
+@@ -322,16 +325,17 @@ export const ChatHeader = memo(function ChatHeader({
+     <div
+       ref={breadcrumbContainerRef}
+       className={cn(
+-        "flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
++        "@container/chat-header flex min-w-0 flex-1 items-center gap-2 sm:gap-3",
+         rightPanelOpen ? "pr-10" : "pr-24",
+       )}
+       onContextMenu={handleHeaderContextMenu}
+     >
++      {leading}
+       <WorkspaceBreadcrumb
+         ariaLabel={gt`Thread breadcrumb`}
+         className="flex-1 overflow-clip [overflow-clip-margin:2px]"
+       >
+-        {activeProject ? (
++        {activeProject && leading === null ? (
+           <>
+             <WorkspaceBreadcrumbItem className="shrink">
+               {onNewThreadInProject === undefined ? (
+diff --git a/apps/web/src/components/chat/ChatRightPanel.tsx b/apps/web/src/components/chat/ChatRightPanel.tsx
+index aff0437e4c..869054e7b4 100644
+--- a/apps/web/src/components/chat/ChatRightPanel.tsx
++++ b/apps/web/src/components/chat/ChatRightPanel.tsx
+@@ -1,4 +1,6 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { createPortal } from "react-dom";
++
+ import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
+ import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
+ import { useThreadPreviewState } from "../../previewStateStore";
+@@ -15,6 +17,8 @@ type ChatRightPanelProps = Omit<
+   | "previewRuntimeTabId"
+   | "widthStorageKey"
+ > & {
++  /** An element the panel fills instead of standing beside its chat. */
++  readonly place?: HTMLElement | null | undefined;
+   readonly threadRef: ScopedThreadRef;
+   readonly sheet: boolean;
+   readonly maximized: boolean;
+@@ -31,6 +35,7 @@ type ChatRightPanelProps = Omit<
+  */
+ export function ChatRightPanel(props: ChatRightPanelProps) {
+   const {
++    place,
+     threadRef,
+     sheet,
+     workspaceLayoutElement,
+@@ -48,6 +53,21 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
+   const previewState = useThreadPreviewState(threadRef);
+   const resolvePreviewRuntimeTabId = (tabId: string) =>
+     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
++  if (place) {
++    return createPortal(
++      <RightPanelTabs
++        {...tabs}
++        mode="inline"
++        maximized
++        inlineSize={inlineSize}
++        layoutControls={layoutControls}
++        previewSessions={previewState.sessions}
++        desktopByTabId={previewState.desktopByTabId}
++        previewRuntimeTabId={resolvePreviewRuntimeTabId}
++      />,
++      place,
++    );
++  }
+   if (!sheet) {
+     return (
+       <RightPanelTabs
+diff --git a/apps/web/src/components/chat/composerCommandKey.ts b/apps/web/src/components/chat/composerCommandKey.ts
+index fb77443b6b..69409c1e2b 100644
+--- a/apps/web/src/components/chat/composerCommandKey.ts
++++ b/apps/web/src/components/chat/composerCommandKey.ts
+@@ -31,6 +31,7 @@ import {
+   listOutdentForTab,
+ } from "@t3tools/client-runtime/composer-editor/list-continuation";
+ import type { Dispatch, RefObject, SetStateAction } from "react";
++import { stepsBack } from "../projectView/stepBack";
+ 
+ const continueListForEnter = (value: string, start: number, end: number) =>
+   start === end ? listContinuationForEnter(value, start) : null;
+@@ -273,7 +274,12 @@ export function composerCommandKeyHandler(input: {
+     const menuIsActive = isComposerMenuShown(trigger, composerMenuItemsRef.current.length);
+     if (key === "Escape") {
+       if (event.isComposing || event.keyCode === 229) return false;
+-      if (!menuIsActive && promptSuggestion !== null && promptRef.current.length === 0) {
++      if (
++        !menuIsActive &&
++        promptSuggestion !== null &&
++        promptRef.current.length === 0 &&
++        !stepsBack(event)
++      ) {
+         dismissPromptSuggestion();
+         return true;
+       }
+diff --git a/apps/web/src/components/chat/useChatShortcuts.ts b/apps/web/src/components/chat/useChatShortcuts.ts
+index 667adabc93..fa1ee34a60 100644
+--- a/apps/web/src/components/chat/useChatShortcuts.ts
++++ b/apps/web/src/components/chat/useChatShortcuts.ts
+@@ -127,6 +127,11 @@ interface ChatShortcutsInput {
+    * dismissal on its pane and leaving non-composer window shortcuts to the outer chat.
+    */
+   readonly embedded?: boolean;
++  /**
++   * The main thread's half (`data-main-pane`): embedded, yet it runs every command pressed in it,
++   * and the ones pressed outside both chats while no other chat is open (`alone`).
++   */
++  readonly mainHalf?: { readonly alone: boolean } | undefined;
+   readonly composerElement?: HTMLElement | null;
+   readonly keybindings: ResolvedKeybindingsConfig;
+   readonly scriptKeybindings: ResolvedKeybindingsConfig;
+@@ -151,6 +156,7 @@ interface ChatShortcutsInput {
+  */
+ export function useChatShortcuts(input: ChatShortcutsInput) {
+   const embedded = input.embedded === true;
++  const isMainHalf = input.mainHalf !== undefined;
+   const view = useOwnerWindow();
+   const composerElement = embedded ? (input.composerElement ?? null) : null;
+   // Resolve the binding during capture, but let inner Escape handlers dismiss first.
+@@ -222,7 +228,10 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       return;
+     }
+     if (!input.enabled || isCommandPaletteOpen(view)) return;
+-    const inSideChatPane = sideChatOwnerFor(event.target) !== null;
++    const owner = sideChatOwnerFor(event.target);
++    const inMainHalf = owner?.hasAttribute("data-main-pane") === true;
++    if (input.mainHalf ? !inMainHalf && !input.mainHalf.alone : inMainHalf) return;
++    const inSideChatPane = owner !== null && !inMainHalf;
+     if (!inSideChatPane && handleFindShortcut(event)) return;
+     const terminalFocusOwner = getTerminalFocusOwner(doc);
+     if (event.defaultPrevented && terminalFocusOwner === null) return;
+@@ -272,7 +281,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       command === "rightPanel.toggleMaximized" ||
+       command === "terminal.toggle" ||
+       command === "diff.toggle" ||
+-      command === "threadPanel.toggle";
++      command === "threadPanel.toggle" ||
++      command === "thread.stop";
+     if (isBlockedByOpenLayer) {
+       const selector =
+         command === "threadPanel.toggle" ? OPEN_LAYER_EXCEPT_THREAD_DETAILS : OPEN_LAYER;
+@@ -284,7 +294,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       composerShortcutCommands(input.composerRef, input.branchToolbarRef)[command] ??
+       input.fallback(command);
+     if (!run) return;
+-    if (!inSideChatPane) popupOwners.delete(doc);
++    if (!inSideChatPane && !isMainHalf) popupOwners.delete(doc);
+     const handled = run({ event, terminalFocusOwner });
+     if (
+       handled === false &&
+@@ -296,6 +306,10 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     event.stopPropagation();
+   });
+   const handleEscape = useEffectEvent((event: KeyboardEvent) => {
++    const pressedIn = sideChatOwnerFor(event.target);
++    const isOwn = input.mainHalf
++      ? (pressedIn?.hasAttribute("data-main-pane") ?? input.mainHalf.alone)
++      : (pressedIn !== null) === embedded;
+     if (
+       event.key !== "Escape" ||
+       (!embedded && !input.enabled) ||
+@@ -303,7 +317,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       event.isComposing ||
+       event.keyCode === 229 ||
+       isCommandPaletteOpen(view) ||
+-      (sideChatOwnerFor(event.target) !== null) !== embedded
++      !isOwn
+     )
+       return;
+     if (input.threadFindActive) {
+@@ -350,9 +364,8 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+     const pane = embedded
+       ? (composerElement?.closest<HTMLElement>("[data-side-chat-pane]") ?? null)
+       : null;
+-    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> | null = embedded
+-      ? pane
+-      : view;
++    const target: Pick<HTMLElement, "addEventListener" | "removeEventListener"> | null =
++      embedded && !isMainHalf ? pane : view;
+     if (!target) return;
+     const paneWindow = view;
+     const hasPaneInWindow = () =>
+@@ -366,7 +379,7 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+       trackPopupOwner(paneWindow.document.activeElement);
+     }
+     const onKeyDownCapture = (event: KeyboardEvent) =>
+-      pane ? handleSideChatShortcut(event, pane) : handleShortcut(event);
++      pane && !isMainHalf ? handleSideChatShortcut(event, pane) : handleShortcut(event);
+     const onKeyDown = (event: KeyboardEvent) => handleEscape(event);
+     paneWindow.addEventListener("keydown", onKeyDownCapture, true);
+     target.addEventListener("keydown", onKeyDown);
+@@ -382,6 +395,6 @@ export function useChatShortcuts(input: ChatShortcutsInput) {
+         }
+       }
+     };
+-  }, [composerElement, embedded, view]);
++  }, [composerElement, embedded, isMainHalf, view]);
+   return findStepRef;
+ }
+diff --git a/apps/web/src/components/chat/useComposerSend.ts b/apps/web/src/components/chat/useComposerSend.ts
+index 3c478d1351..266382799b 100644
+--- a/apps/web/src/components/chat/useComposerSend.ts
++++ b/apps/web/src/components/chat/useComposerSend.ts
+@@ -76,7 +76,7 @@ import {
+   encodeComposerContextFragment,
+ } from "@t3tools/shared/composerContextClipboard";
+ import { newMessageId, newThreadId } from "~/lib/utils";
+-import { planAdvanceToNextThread } from "../../advanceToNextThread";
++import { planAdvanceAfterAnswer, planAdvanceToNextThread } from "../../advanceToNextThread";
+ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+ import { readPendingWorkspaceDefault } from "../../lib/draftWorkspaceDefaults";
+ import { buildThreadRouteParams } from "../../threadRoutes";
+@@ -549,7 +549,13 @@ export function useComposerSend(input: ComposerSendInput) {
+     // guards below (loading, busy, provider) must not swallow it.
+     if (answeringQuestion && !startsSideChat && !directAnnotation) {
+       if (readEnvironmentScope(environmentId, AuthOrchestrationOperateScope) && activeThread) {
+-        onAdvanceActivePendingUserInput();
++        // Nothing queues or steers an answer, so the shortcut for the other of the two goes on too.
++        const goOn =
++          submissionIntent === "next" || submissionIntent === "alternate"
++            ? planAdvanceAfterAnswer(scopeThreadRef(environmentId, activeThread.id))
++            : null;
++        const result = await onAdvanceActivePendingUserInput();
++        if (result?._tag === "Success" && isCurrentRouteThread()) goOn?.();
+       }
+       return;
+     }
+diff --git a/apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx b/apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx
+index 91e1b22dd7..faa8330f69 100644
+--- a/apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx
++++ b/apps/web/src/components/chat/useFocusComposerOnThreadOpen.browser.test.tsx
+@@ -30,10 +30,7 @@ function ThreadProbe(props: { threadId: string }) {
+ it("keeps the sidebar rename input when a double-click opens another thread", async () => {
+   // Focus lands immediately on mount and must not steal a rename input on the next frame either.
+   using _frames = fakeTimers();
+-  await using screen = await render(<ThreadProbe threadId="alpha" />, {
+-    // A bare hook probe; nothing here navigates.
+-    router: false,
+-  });
++  await using screen = await render(<ThreadProbe threadId="alpha" />);
+   expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" }).element());
+ 
+   const renameInput = screen.getByRole("textbox", { name: "Thread title" });
+diff --git a/apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts b/apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts
+index 2824e6da23..d57a5df436 100644
+--- a/apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts
++++ b/apps/web/src/components/chat/useFocusComposerOnThreadOpen.ts
+@@ -1,4 +1,5 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { useRouter } from "@tanstack/react-router";
+ import { useEffect } from "react";
+ 
+ import { restoreFocusOnThreadEnter } from "../../lib/terminalFocus";
+@@ -12,9 +13,12 @@ export function useFocusComposerOnThreadOpen(
+   terminalOpen: boolean,
+   focusComposer: () => void,
+ ) {
++  const router = useRouter();
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- restores DOM focus on thread entry and after the drawer opens or closes
+   useEffect(() => {
+     if (!threadRef || !enabled || !root) return;
++    // Read here, not in render: the thread on its way out must not take the focus either.
++    if (router.state.location.state.openedQuietly === true) return;
+     return restoreFocusOnThreadEnter(threadRef, {
+       root,
+       focusComposer: (sideChatId) => {
+@@ -34,9 +38,19 @@ export function useFocusComposerOnThreadOpen(
+           return;
+         }
+         focusComposer();
++        // A question that only takes a choice switches the field off, and the chat beside this
++        // one would keep the keyboard.
++        const half = root.closest<HTMLElement>("[data-workspace-half]")?.dataset.workspaceHalf;
++        if (
++          half !== undefined &&
++          !root.contains(root.ownerDocument.activeElement) &&
++          !root.querySelector('[data-workspace-area="composer"] [contenteditable="true"]')
++        )
++          requestWorkspaceFocus({ area: "composer", half });
+       },
+     });
+   }, [
++    router,
+     threadRef,
+     root,
+     enabled,
+diff --git a/apps/web/src/components/chat/usePasteToFocusComposer.ts b/apps/web/src/components/chat/usePasteToFocusComposer.ts
+index b9f6c7c666..cdf72c762f 100644
+--- a/apps/web/src/components/chat/usePasteToFocusComposer.ts
++++ b/apps/web/src/components/chat/usePasteToFocusComposer.ts
+@@ -1,24 +1,31 @@
+ import { shouldPasteToFocusComposer, shouldRedirectInputToComposer } from "./composerFocusRedirect";
+ import { isPasteAsTextShortcut } from "@t3tools/client-runtime/text-paste";
+-import { useEffect, useRef } from "react";
++import { useEffect, useEffectEvent, useRef } from "react";
+ import { isMacPlatform } from "../../lib/utils";
+ import { isCommandPaletteOpen } from "../../commandPaletteBus";
+ import { getTerminalFocusOwner } from "../../lib/terminalFocus";
+ import { isInSideChatPane } from "../../lib/sideChatPane";
+ import { isPreviewFocused } from "../../lib/previewFocus";
+-import { useOwnerWindow } from "../../lib/ownerWindow";
++import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+ import type { ThreadId } from "@t3tools/contracts/baseSchemas";
+ import type { ComposerHandleRef } from "../../composerHandleContext";
+ /**
+  * Paste-to-focus: the resting composer blurs on a click into the timeline, so a paste that
+  * follows has no editable target and would be dropped. This sends it to the composer instead.
++ * `mainHalf` is the main thread's, as in `useChatShortcuts`.
+  */
+ export function usePasteToFocusComposer(
+   activeThreadId: ThreadId | null,
+   composerRef: ComposerHandleRef,
++  mainHalf?: { readonly alone: boolean },
+ ) {
+   const pasteAsTextShortcutUntilRef = useRef(0);
+   const view = useOwnerWindow();
++  const isOwn = useEffectEvent((target: EventTarget | null) => {
++    if (!mainHalf) return !isInSideChatPane(target);
++    const pane = isElementOfAnyWindow(target) ? target.closest("[data-side-chat-pane]") : null;
++    return pane?.hasAttribute("data-main-pane") ?? mainHalf.alone;
++  });
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- attaches window keydown and paste capture listeners that route stray pastes into the composer
+   useEffect(() => {
+     if (!activeThreadId) return;
+@@ -34,7 +41,7 @@ export function usePasteToFocusComposer(
+       // Consumed by any paste, routed or not, so it cannot leak into the next one.
+       const bypassAutoAttachment = Date.now() <= pasteAsTextShortcutUntilRef.current;
+       pasteAsTextShortcutUntilRef.current = 0;
+-      if (isCommandPaletteOpen(view) || isInSideChatPane(event.target)) return;
++      if (isCommandPaletteOpen(view) || !isOwn(event.target)) return;
+       if (getTerminalFocusOwner(view.document) !== null || isPreviewFocused(view.document)) return;
+       if (composerRef.current?.isModelPickerOpen()) return;
+       const clipboardData = event.clipboardData;
+diff --git a/apps/web/src/components/chat/usePendingThreadRequests.ts b/apps/web/src/components/chat/usePendingThreadRequests.ts
+index 80374194be..6d01b6250e 100644
+--- a/apps/web/src/components/chat/usePendingThreadRequests.ts
++++ b/apps/web/src/components/chat/usePendingThreadRequests.ts
+@@ -733,7 +733,7 @@ export function usePendingThreadRequests(input: {
+         return;
+       }
+       if (activePendingResolvedAnswers) {
+-        void onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
++        return onRespondToUserInput(activePendingUserInput.requestId, activePendingResolvedAnswers);
+       }
+       return;
+     }
+diff --git a/apps/web/src/components/settings/LabsSettingsPanel.tsx b/apps/web/src/components/settings/LabsSettingsPanel.tsx
+index 5f0f1b5f39..979d247f2f 100644
+--- a/apps/web/src/components/settings/LabsSettingsPanel.tsx
++++ b/apps/web/src/components/settings/LabsSettingsPanel.tsx
+@@ -49,7 +49,6 @@ export function LabsSettingsPanel() {
+   return (
+     <SettingsPageContainer banner={<LabsNotice />}>
+       <SettingsSection id="beta" title={gt`Beta`}>
+-        <BoringSidebarRow />
+         <ThreadGroupsRow />
+         <ThreadGroupTintRow />
+         <BroadcastModeRow />
+@@ -95,33 +94,6 @@ function LabsNotice() {
+   );
+ }
+ 
+-function BoringSidebarRow() {
+-  const searchableSetting = useSearchableSetting();
+-  const settings = useScopedSettings();
+-  const updateSettings = useUpdateScopedSettings();
+-  const gt = useGT();
+-  return (
+-    <SettingsRow
+-      {...searchableSetting("boring-sidebar")}
+-      devicePreference
+-      description={gt`Group sidebar threads into project folders. Pinned threads stay on top, and Snoozed and Settled stay below the folders.`}
+-      control={
+-        <Switch
+-          checked={settings.boringSidebarEnabled}
+-          onCheckedChange={(checked) => updateSettings({ boringSidebarEnabled: Boolean(checked) })}
+-          aria-label={gt`Boring sidebar (group by project)`}
+-        />
+-      }
+-    >
+-      {settings.boringSidebarEnabled ? (
+-        <div className="mt-2 mb-2 border-l-2 border-border/60 ps-3">
+-          <BoringSidebarMultilineRow />
+-        </div>
+-      ) : null}
+-    </SettingsRow>
+-  );
+-}
+-
+ function ThreadGroupsRow() {
+   const searchableSetting = useSearchableSetting();
+   const settings = useScopedSettings();
+@@ -168,30 +140,6 @@ function ThreadGroupTintRow() {
+   );
+ }
+ 
+-function BoringSidebarMultilineRow() {
+-  const searchableSetting = useSearchableSetting();
+-  const settings = useScopedSettings();
+-  const updateSettings = useUpdateScopedSettings();
+-  const gt = useGT();
+-  return (
+-    <SettingsRow
+-      {...searchableSetting("boring-sidebar-multiline")}
+-      devicePreference
+-      className="px-0 py-2 sm:px-0"
+-      description={gt`Show folder threads on two lines: the title, then the items you place on the sidebar thread card in Appearance.`}
+-      control={
+-        <Switch
+-          checked={settings.boringSidebarMultilineRows}
+-          onCheckedChange={(checked) =>
+-            updateSettings({ boringSidebarMultilineRows: Boolean(checked) })
+-          }
+-          aria-label={gt`Two-line folder rows`}
+-        />
+-      }
+-    />
+-  );
+-}
+-
+ function BroadcastModeRow() {
+   const searchableSetting = useSearchableSetting();
+   const settings = useScopedSettings();
+diff --git a/apps/web/src/components/settings/SettingsPanels.tsx b/apps/web/src/components/settings/SettingsPanels.tsx
+index 7cb7dc2b2e..180b66e526 100644
+--- a/apps/web/src/components/settings/SettingsPanels.tsx
++++ b/apps/web/src/components/settings/SettingsPanels.tsx
+@@ -14,7 +14,7 @@ import { PRIVACY_POLICY_URL } from "../../legalLinks";
+ import { CheckIcon } from "lucide-react";
+ import { msg, T, useGT, useMessages, plural, part, type Msg } from "gt-react";
+ import { Link, useNavigate } from "@tanstack/react-router";
+-import { useRef, useState } from "react";
++import { useState } from "react";
+ import type { DesktopUpdateChannel } from "@t3tools/contracts/ipc";
+ import { ProviderDriverKind, type ProviderInstanceId } from "@t3tools/contracts/providerInstance";
+ import {
+@@ -24,11 +24,9 @@ import {
+   DEFAULT_UNIFIED_SETTINGS,
+   MAX_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+   MIN_SIDEBAR_AUTO_SETTLE_AFTER_DAYS,
+-  SidebarProjectSortOrder,
+   ScreenReaderAnnouncements,
+   ToolCallVisibility,
+   type IdleCompactionMode,
+-  type SidebarProjectGroupingMode,
+   type DiffLayout,
+   type ResponseStreamingMode,
+   type QuitConfirmationMode,
+@@ -116,10 +114,6 @@ import {
+   getChangedBrowserSettingLabels,
+   getChangedTypographySettingLabels,
+   hasChangedBackgroundActivitySettings,
+-  isProjectGroupingEnabled,
+-  projectGroupingModeFromToggle,
+-  readLastEnabledProjectGroupingMode,
+-  rememberEnabledProjectGroupingMode,
+   syncAutoSettleDaysField,
+ } from "./SettingsPanels.logic";
+ import {
+@@ -156,13 +150,6 @@ const RESPONSE_STREAMING_MODE_DESCRIPTIONS: Record<ResponseStreamingMode, string
+   paragraph: msg("Each paragraph or code block appears as soon as it is complete."),
+ };
+ 
+-const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string> = {
+-  updated_at: msg("Last user message"),
+-  created_at: msg("Created at"),
+-  manual: msg("Manual"),
+-};
+-const isSidebarProjectSortOrder = Schema.is(SidebarProjectSortOrder);
+-
+ const TIMESTAMP_FORMAT_LABELS = {
+   locale: msg("System default"),
+   "12-hour": msg("12-hour"),
+@@ -535,12 +522,6 @@ export function useSettingsRestore(onRestored?: () => void) {
+     ...(settings.inAppNotificationsEnabled !== DEFAULT_UNIFIED_SETTINGS.inAppNotificationsEnabled
+       ? [gt`In-app notifications`]
+       : []),
+-    ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
+-      ? [gt`Project Grouping`]
+-      : []),
+-    ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
+-      ? [gt`Project order`]
+-      : []),
+     ...(settings.sidebarWorkingShelfEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled
+       ? [gt`Working section`]
+       : []),
+@@ -605,9 +586,6 @@ export function useSettingsRestore(onRestored?: () => void) {
+     ...(settings.sideThreadOpenTarget !== DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget
+       ? [gt`Open subagents and side chats in`]
+       : []),
+-    ...(settings.fileLinkOpenTarget !== DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget
+-      ? [gt`Open file links in`]
+-      : []),
+     ...(settings.toolCallVisibility !== DEFAULT_UNIFIED_SETTINGS.toolCallVisibility
+       ? [gt`Tool calls in chat`]
+       : []),
+@@ -749,7 +727,6 @@ export function useSettingsRestore(onRestored?: () => void) {
+       sendShortcut: DEFAULT_UNIFIED_SETTINGS.sendShortcut,
+       followUpBehavior: DEFAULT_UNIFIED_SETTINGS.followUpBehavior,
+       sideThreadOpenTarget: DEFAULT_UNIFIED_SETTINGS.sideThreadOpenTarget,
+-      fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
+       toolCallVisibility: DEFAULT_UNIFIED_SETTINGS.toolCallVisibility,
+       openThreadsAtLastUserMessage: DEFAULT_UNIFIED_SETTINGS.openThreadsAtLastUserMessage,
+       screenReaderAnnouncements: DEFAULT_UNIFIED_SETTINGS.screenReaderAnnouncements,
+@@ -757,8 +734,6 @@ export function useSettingsRestore(onRestored?: () => void) {
+       environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
+       glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity,
+       panelAnimationDurationMs: DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs,
+-      sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
+-      sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
+       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
+       sidebarAutoSettleAfterDays: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleAfterDays,
+       sidebarAutoSettleKeepPullRequests: DEFAULT_UNIFIED_SETTINGS.sidebarAutoSettleKeepPullRequests,
+@@ -880,9 +855,6 @@ export function GeneralSettingsPanel() {
+   const setting = useSearchableSetting();
+   const settings = useScopedSettings();
+   const updateSettings = useUpdateScopedSettings();
+-  const lastEnabledProjectGroupingMode = useRef<SidebarProjectGroupingMode>(
+-    readLastEnabledProjectGroupingMode(),
+-  );
+   const languageValue = SUPPORTED_LOCALES.includes(settings.language)
+     ? settings.language
+     : SYSTEM_LANGUAGE;
+@@ -945,85 +917,6 @@ export function GeneralSettingsPanel() {
+ 
+       <SettingsSection id="sidebar" title={gt`Sidebar`}>
+         <SidebarNavigationSettings />
+-        <SettingsRow
+-          {...setting("project-grouping")}
+-          description={<T>Combine matching repositories across environments.</T>}
+-          resetAction={
+-            settings.sidebarProjectGroupingMode !==
+-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode ? (
+-              <SettingResetButton
+-                ariaLabel={gt`Reset project grouping to default`}
+-                onClick={() =>
+-                  updateSettings({
+-                    sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
+-                  })
+-                }
+-              />
+-            ) : null
+-          }
+-          control={
+-            <Switch
+-              checked={isProjectGroupingEnabled(settings.sidebarProjectGroupingMode)}
+-              onCheckedChange={(checked) => {
+-                if (!checked && settings.sidebarProjectGroupingMode !== "separate") {
+-                  lastEnabledProjectGroupingMode.current = settings.sidebarProjectGroupingMode;
+-                  rememberEnabledProjectGroupingMode(settings.sidebarProjectGroupingMode);
+-                }
+-                updateSettings({
+-                  sidebarProjectGroupingMode: projectGroupingModeFromToggle(
+-                    checked,
+-                    lastEnabledProjectGroupingMode.current,
+-                  ),
+-                });
+-              }}
+-              aria-label={gt`Project grouping`}
+-            />
+-          }
+-        />
+-        <SettingsRow
+-          {...setting("project-order")}
+-          description={<T>Order of projects in the sidebar project picker and command palette.</T>}
+-          resetAction={
+-            settings.sidebarProjectSortOrder !==
+-            DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder ? (
+-              <SettingResetButton
+-                ariaLabel={gt`Reset project order to default`}
+-                onClick={() =>
+-                  updateSettings({
+-                    sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
+-                  })
+-                }
+-              />
+-            ) : null
+-          }
+-          control={
+-            <Select
+-              value={settings.sidebarProjectSortOrder}
+-              onValueChange={(value) => {
+-                if (isSidebarProjectSortOrder(value)) {
+-                  updateSettings({ sidebarProjectSortOrder: value });
+-                }
+-              }}
+-            >
+-              <SelectTrigger
+-                size="sm"
+-                className="w-full sm:w-auto sm:min-w-44!"
+-                aria-label={gt`Project order`}
+-              >
+-                <SelectValue>
+-                  {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[settings.sidebarProjectSortOrder])}
+-                </SelectValue>
+-              </SelectTrigger>
+-              <SelectPopup align="end" alignItemWithTrigger={false}>
+-                {SidebarProjectSortOrder.literals.map((sortOrder) => (
+-                  <SelectItem hideIndicator key={sortOrder} value={sortOrder}>
+-                    {m(SIDEBAR_PROJECT_SORT_ORDER_LABELS[sortOrder])}
+-                  </SelectItem>
+-                ))}
+-              </SelectPopup>
+-            </Select>
+-          }
+-        />
+         <SettingsRow
+           {...setting("working-shelf")}
+           description={
+@@ -1574,53 +1467,6 @@ export function ChatSettingsPanel() {
+         />
+       </SettingsSection>
+ 
+-      <SettingsSection id="file-links" title={gt`File links`}>
+-        <SettingsRow
+-          {...setting("file-link-open-target")}
+-          description={gt`Where a click on a file in the chat opens it. The dialog leaves the side panel as it is.`}
+-          resetAction={
+-            settings.fileLinkOpenTarget !== DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget ? (
+-              <SettingResetButton
+-                ariaLabel={gt`Reset where file links open to default`}
+-                onClick={() =>
+-                  updateSettings({
+-                    fileLinkOpenTarget: DEFAULT_UNIFIED_SETTINGS.fileLinkOpenTarget,
+-                  })
+-                }
+-              />
+-            ) : null
+-          }
+-          control={
+-            <Select
+-              value={settings.fileLinkOpenTarget}
+-              onValueChange={(value) => {
+-                if (value === "dialog" || value === "panel") {
+-                  updateSettings({ fileLinkOpenTarget: value });
+-                }
+-              }}
+-            >
+-              <SelectTrigger
+-                size="sm"
+-                className="w-auto min-w-0"
+-                aria-label={gt`Open file links in`}
+-              >
+-                <SelectValue>
+-                  {settings.fileLinkOpenTarget === "dialog" ? gt`Dialog` : gt`Side panel`}
+-                </SelectValue>
+-              </SelectTrigger>
+-              <SelectPopup align="end" alignItemWithTrigger={false}>
+-                <SelectItem value="dialog">
+-                  <T>Dialog</T>
+-                </SelectItem>
+-                <SelectItem value="panel">
+-                  <T>Side panel</T>
+-                </SelectItem>
+-              </SelectPopup>
+-            </Select>
+-          }
+-        />
+-      </SettingsSection>
+-
+       <SettingsSection id="opening-threads" title={gt`Opening threads`}>
+         <SettingsRow
+           {...setting("open-threads-at-last-user-message")}
+diff --git a/apps/web/src/components/settings/settingsSearch.ts b/apps/web/src/components/settings/settingsSearch.ts
+index a00f440cc9..1f6c863f42 100644
+--- a/apps/web/src/components/settings/settingsSearch.ts
++++ b/apps/web/src/components/settings/settingsSearch.ts
+@@ -512,24 +512,12 @@ const SETTINGS_SEARCH_ITEMS = [
+     to: "/settings/appearance",
+     searchTerms: [msg("right side panel diff changes browser resize size every all threads")],
+   },
+-  {
+-    id: "project-grouping",
+-    title: msg("Project grouping"),
+-    to: "/settings/general",
+-    searchTerms: [msg("combine matching repositories environments sidebar")],
+-  },
+   {
+     id: "navigation-entries",
+     title: msg("Navigation entries"),
+     to: "/settings/general",
+     searchTerms: [msg("hide show sidebar tabs pull requests issues usage")],
+   },
+-  {
+-    id: "project-order",
+-    title: msg("Project order"),
+-    to: "/settings/general",
+-    searchTerms: [msg("sort projects sidebar manual created recent")],
+-  },
+   {
+     id: "snooze-options",
+     title: msg("Snooze options"),
+@@ -556,12 +544,6 @@ const SETTINGS_SEARCH_ITEMS = [
+     to: "/settings/general",
+     searchTerms: [msg("hide fold running monitoring threads inbox sidebar shelf")],
+   },
+-  {
+-    id: "boring-sidebar",
+-    title: msg("Boring sidebar (group by project)"),
+-    to: "/settings/labs",
+-    searchTerms: [msg("beta folders project tree classic sidebar")],
+-  },
+   {
+     id: "thread-groups",
+     title: msg("Thread groups"),
+@@ -579,14 +561,6 @@ const SETTINGS_SEARCH_ITEMS = [
+     to: "/settings/labs",
+     searchTerms: [msg("beta thread group tint colour background highlight sidebar")],
+   },
+-  {
+-    id: "boring-sidebar-multiline",
+-    title: msg("Two-line folder rows"),
+-    to: "/settings/labs",
+-    // Shown inside the boring sidebar row only while it is on, so search lands on the parent.
+-    targetId: "boring-sidebar",
+-    searchTerms: [msg("beta boring sidebar folder rows multiline branch pull request details")],
+-  },
+   {
+     id: "broadcast-mode",
+     title: msg("Broadcast mode"),
+@@ -1033,12 +1007,6 @@ const SETTINGS_SEARCH_ITEMS = [
+       ),
+     ],
+   },
+-  {
+-    id: "file-link-open-target",
+-    title: msg("Open file links in"),
+-    to: "/settings/chat",
+-    searchTerms: [msg("click file path chip preview dialog popup modal right panel side panel")],
+-  },
+   {
+     id: "provider-update-checks",
+     title: msg("Provider update checks"),
+diff --git a/apps/web/src/components/sidebar/SidebarChrome.tsx b/apps/web/src/components/sidebar/SidebarChrome.tsx
+index 8999090de9..4a249412c7 100644
+--- a/apps/web/src/components/sidebar/SidebarChrome.tsx
++++ b/apps/web/src/components/sidebar/SidebarChrome.tsx
+@@ -11,6 +11,7 @@ import { memo } from "react";
+ import { Link, useLocation, useNavigate, useRouter } from "@tanstack/react-router";
+ 
+ import { useAtomValue } from "@effect/atom-react";
++import { isElectron } from "../../env";
+ import { useEnvironmentIdentificationMode } from "../../hooks/useSettings";
+ import { useHiddenNavigationEntries } from "../../hooks/useHiddenNavigationEntries";
+ import { isHomeDraftOpen } from "../../homeDraft";
+@@ -25,6 +26,7 @@ import { primaryServerKeybindingsAtom } from "../../state/server";
+ import { useWrappedUnopened } from "../../state/wrappedNotice";
+ import { cn } from "../../lib/utils";
+ import { useIssuesSupported, usePullRequestsSupported } from "../../state/environments";
++import { WINDOW_NAME } from "../../windowBrand";
+ import { T3Wordmark } from "../T3Wordmark";
+ import {
+   resolveEnvironmentIdentificationPillLabel,
+@@ -45,6 +47,8 @@ import {
+ import { readPullRequestListPreferences } from "../pullRequest/pullRequestListPreferences";
+ import { readIssueListPreferences } from "../issue/issueListPreferences";
+ import { IssueGlyph } from "../issue/issuePresentation";
++import { SidebarUsage } from "../projectView/SidebarUsage";
++import { keyLabel, windowKeyLabel, withShortcut } from "../projectView/windowKeys";
+ import { isSidebarUtilityPage, useNavigateToMainApp } from "./mainAppLocation";
+ import { SidebarThreadUndoNotice } from "./SidebarThreadUndoNotice";
+ import { SidebarHostPressureWarning } from "./SidebarHostPressureWarning";
+@@ -53,6 +57,7 @@ import { SidebarUpdateArchitectureWarning, SidebarUpdatePill } from "./SidebarUp
+ import { PullRequestGlyph } from "~/components/pullRequest/pullRequestIcons";
+ import { observeResize } from "~/lib/observeResize";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { WindowMark } from "../WindowMark";
+ 
+ export const SidebarChromeHeader = memo(function SidebarChromeHeader({
+   isElectron,
+@@ -184,7 +189,7 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+   const router = useRouter();
+   return (
+     <Link
+-      aria-label={gt`T3 Code home`}
++      aria-label={WINDOW_NAME === null ? gt`T3 Code home` : gt`${{ name: WINDOW_NAME }} home`}
+       className={cn(
+         "relative z-10 ml-[var(--workspace-titlebar-content-left)] hidden h-7 w-fit min-w-0 shrink-0 items-center overflow-hidden rounded-md outline-hidden ring-ring focus-visible:ring-2 focus-visible:ring-inset md:flex",
+         onBackdrop ? "text-white" : "text-foreground",
+@@ -203,6 +208,13 @@ function SidebarBrand({ onBackdrop }: { onBackdrop: boolean }) {
+ }
+ 
+ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
++  if (WINDOW_NAME !== null)
++    return (
++      <span className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold tracking-tight">
++        <WindowMark aria-hidden className="size-4 shrink-0" />
++        <span className="truncate">{WINDOW_NAME}</span>
++      </span>
++    );
+   return (
+     <span className="inline-flex min-w-0 items-baseline gap-1 text-sm font-medium tracking-tight">
+       <T3Wordmark aria-label="T3" className="h-[1cap] w-auto shrink-0" />
+@@ -222,10 +234,12 @@ function SidebarBrandMark({ onBackdrop }: { onBackdrop: boolean }) {
+ function SidebarUtilityItem({
+   icon,
+   label,
++  shortcut,
+   onClick,
+ }: {
+   icon: ReactNode;
+   label: string;
++  shortcut: string | null;
+   onClick: () => void;
+ }) {
+   return (
+@@ -237,7 +251,7 @@ function SidebarUtilityItem({
+             {icon}
+           </SidebarMenuButton>
+         }
+-        label={label}
++        label={withShortcut(label, shortcut)}
+       />
+     </SidebarMenuItem>
+   );
+@@ -256,6 +270,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+   const pullRequestsSupported = usePullRequestsSupported();
+   const issuesSupported = useIssuesSupported();
+   const [hiddenEntries] = useHiddenNavigationEntries();
++  const keybindings = useAtomValue(primaryServerKeybindingsAtom);
+   const closeMobileSidebar = () => {
+     if (isMobile) {
+       setOpenMobile(false);
+@@ -304,6 +319,9 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+             <span>
+               <T>Back</T>
+             </span>
++            <kbd aria-hidden className="font-sans text-xs text-sidebar-muted-foreground">
++              {windowKeyLabel("back")}
++            </kbd>
+           </SidebarMenuButton>
+         </SidebarMenuItem>
+       ) : (
+@@ -321,12 +339,14 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+               </>
+             }
+             label={gt`Settings`}
++            shortcut={isElectron ? keyLabel("mod+,") : null}
+             onClick={handleSettingsClick}
+           />
+           {pullRequestsSupported && !hiddenEntries.includes("pullRequests") ? (
+             <SidebarUtilityItem
+               icon={<PullRequestGlyph.pullRequest />}
+               label={gt`Pull requests`}
++              shortcut={windowKeyLabel("pullRequests")}
+               onClick={handlePullRequestsClick}
+             />
+           ) : null}
+@@ -334,6 +354,7 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+             <SidebarUtilityItem
+               icon={<IssueGlyph.issue />}
+               label={gt({ context: "sidebar link to the list of issues" })`Issues`}
++              shortcut={windowKeyLabel("issues")}
+               onClick={handleIssuesClick}
+             />
+           ) : null}
+@@ -341,24 +362,29 @@ const SidebarUtilityMenu = memo(function SidebarUtilityMenu() {
+             <SidebarUtilityItem
+               icon={<ChartNoAxesColumnIcon />}
+               label={gt`Usage`}
++              shortcut={shortcutLabelForCommand(keybindings, "usage.open")}
+               onClick={handleUsageClick}
+             />
+           ) : null}
+-          <SidebarUtilityItem
+-            icon={
+-              <>
+-                <GiftIcon />
+-                {isWrappedUnopened ? (
+-                  <span
+-                    aria-hidden
+-                    className="absolute right-1 top-1 size-2 rounded-full bg-primary ring-2 ring-sidebar"
+-                  />
+-                ) : null}
+-              </>
+-            }
+-            label={gt`Wrapped 2026`}
+-            onClick={handleWrappedClick}
+-          />
++          {/* Its pictures carry T3's own mark. */}
++          {WINDOW_NAME === null ? (
++            <SidebarUtilityItem
++              icon={
++                <>
++                  <GiftIcon />
++                  {isWrappedUnopened ? (
++                    <span
++                      aria-hidden
++                      className="absolute right-1 top-1 size-2 rounded-full bg-primary ring-2 ring-sidebar"
++                    />
++                  ) : null}
++                </>
++              }
++              label={gt`Wrapped 2026`}
++              shortcut={null}
++              onClick={handleWrappedClick}
++            />
++          ) : null}
+         </>
+       )}
+       <SidebarThreadUndoNotice />
+@@ -373,8 +399,10 @@ export const SidebarChromeFooter = memo(function SidebarChromeFooter({
+ }: {
+   isElectron: boolean;
+ }) {
++  const [hiddenEntries] = useHiddenNavigationEntries();
+   return (
+     <SidebarFooter className="@container">
++      {hiddenEntries.includes("usage") ? null : <SidebarUsage />}
+       {/* Half the footer's gap: the icon buttons below already have space above their icons. */}
+       <div className="-mb-1 flex flex-col gap-2 empty:hidden">
+         <SidebarProviderUpdatePill />
+diff --git a/apps/web/src/components/sidebar/SidebarProjectFolderHeader.tsx b/apps/web/src/components/sidebar/SidebarProjectFolderHeader.tsx
+index f6456a7050..b0b967c96e 100644
+--- a/apps/web/src/components/sidebar/SidebarProjectFolderHeader.tsx
++++ b/apps/web/src/components/sidebar/SidebarProjectFolderHeader.tsx
+@@ -1,40 +1,22 @@
+-import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
+-import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environment";
+ import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
+ import type { ContextMenuSource } from "@t3tools/contracts/ipc";
+-import { ChevronDownIcon, PinIcon, PlusIcon } from "lucide-react";
+-import { msg, T, useGT, useMessages, Var } from "gt-react";
++import { ChevronDownIcon, PlusIcon } from "lucide-react";
++import { T, useGT, Var } from "gt-react";
+ import { memo, useState } from "react";
+ 
+-import { observeResize } from "~/lib/observeResize";
+ import { cn } from "~/lib/utils";
+ import { textDirection } from "~/textDirection";
+ import { contextMenuSourceOf } from "../../contextMenuSource";
+ import type { SidebarProjectSnapshot } from "../../sidebarProjectGrouping";
+-import { useUiStateStore } from "../../uiStateStore";
+-import { resolveSidebarFolderDot, resolveThreadLastVisitedAt } from "../Sidebar.logic";
+ import { ProjectFavicon } from "../ProjectFavicon";
++import { keepTypingInMain, ProjectFolderButton } from "../projectView/ProjectPreview";
+ import { Button } from "../ui/button";
+ import { SharedTooltipTrigger } from "../ui/shared-tooltip";
+ 
+ const PROJECT_DRAG_TYPE = "application/x-t3-project-folder";
+ 
+-const FOLDER_DOT_CLASS_NAME = {
+-  attention: "bg-warning",
+-  failed: "bg-error",
+-  unread: "bg-success",
+-  working: "bg-info",
+-} as const;
+-
+-const FOLDER_DOT_LABEL = {
+-  attention: msg({ context: "project folder status, read after its name" })`, needs you`,
+-  failed: msg({ context: "project folder status, read after its name" })`, failed`,
+-  unread: msg({ context: "project folder status, read after its name" })`, done`,
+-  working: msg({ context: "project folder status, read after its name" })`, working`,
+-} as const;
+-
+ function folderSection(group: SidebarProjectSnapshot) {
+-  return group.archived ? "archived" : group.pinned ? "pinned" : "open";
++  return group.archived ? "archived" : "open";
+ }
+ 
+ /** The folder's sidebar tree row; its thread rows name it as their parent. */
+@@ -42,15 +24,12 @@ export function sidebarFolderRowId(projectKey: string) {
+   return `folder:${projectKey}`;
+ }
+ 
+-/**
+- * A project folder in the boring sidebar. It reads like a shelf header: a trailing
+- * count and chevron, with the count only while closed and a status dot whenever hidden
+- * threads need you.
+- */
++/** A project folder in the boring sidebar: its name, what its threads are doing, and a chevron. */
+ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHeader(props: {
+   group: SidebarProjectSnapshot;
+   collapsed: boolean;
+-  hiddenThreads: readonly EnvironmentThreadShell[];
++  jumpLabel: string | null;
++  onOpen: (group: SidebarProjectSnapshot) => void;
+   onDragProject: ((key: string | null) => void) | undefined;
+   draggedProject: SidebarProjectSnapshot | undefined;
+   onDropProject: (group: SidebarProjectSnapshot) => void;
+@@ -63,10 +42,8 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
+   ) => void;
+ }) {
+   const gt = useGT();
+-  const m = useMessages();
+-  const { group, collapsed, hiddenThreads } = props;
++  const { group, collapsed, jumpLabel } = props;
+   const [dragOver, setDragOver] = useState(false);
+-  const [cutOffName, setCutOffName] = useState<string | null>(null);
+   const canDrop =
+     props.onDragProject &&
+     props.draggedProject &&
+@@ -74,32 +51,16 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
+     folderSection(props.draggedProject) === folderSection(group);
+   if (dragOver && !canDrop) setDragOver(false);
+   const rowId = sidebarFolderRowId(group.projectKey);
+-  const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
+-  const hasHiddenThreads = hiddenThreads.length > 0;
+-  const dot = hasHiddenThreads
+-    ? resolveSidebarFolderDot(
+-        hiddenThreads.map((thread) => ({
+-          ...thread,
+-          lastVisitedAt: resolveThreadLastVisitedAt(
+-            thread.lastVisitedAt,
+-            localLastVisitedAtById[
+-              scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id))
+-            ],
+-          ),
+-        })),
+-      )
+-    : null;
+-  const hasCount = collapsed && hiddenThreads.length > 0;
+   return (
+     <li
+       data-testid="sidebar-project-folder"
+       className="group/project-folder relative mt-2 list-none first:mt-0"
+     >
+-      <button
+-        type="button"
++      <ProjectFolderButton
++        group={group}
++        jumpLabel={jumpLabel}
+         data-sidebar-row={rowId}
+         data-project-folder={group.projectKey}
+-        aria-expanded={!collapsed}
+         draggable={!!props.onDragProject}
+         onDragStart={(event) => {
+           event.dataTransfer.setData(PROJECT_DRAG_TYPE, "");
+@@ -128,7 +89,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
+           props.onDropProject(group);
+         }}
+         data-thread-move-over={dragOver ? "" : undefined}
+-        onClick={() => props.onToggle(group)}
++        onClick={() => props.onOpen(group)}
+         onContextMenu={(event) => {
+           event.preventDefault();
+           props.onContextMenu(
+@@ -137,58 +98,35 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
+             contextMenuSourceOf(event),
+           );
+         }}
+-        className="flex h-8 w-full cursor-pointer [&[draggable=true]]:cursor-grab items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-thread-move-over:bg-sidebar-row-hover data-thread-move-over:ring-1 data-thread-move-over:ring-inset data-thread-move-over:ring-primary/70"
++        className="flex h-9 w-full cursor-pointer items-center gap-2.5 rounded-(--control-radius) px-(--sidebar-row-content-inset) text-left outline-none hover:bg-sidebar-row-hover focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-thread-move-over:bg-sidebar-row-hover data-thread-move-over:ring-1 data-thread-move-over:ring-inset data-thread-move-over:ring-primary/70"
+       >
+         <ProjectFavicon
+           project={group}
+           fallbackProjects={groupIconFallbacks(group.memberProjects, group)}
+-          className="pointer-events-none size-4 shrink-0"
++          className="size-5 shrink-0"
+         />
+-        <SharedTooltipTrigger
+-          render={
+-            <span
+-              ref={(name) => {
+-                if (name === null) return;
+-                return observeResize(name, () =>
+-                  setCutOffName(name.scrollWidth > name.clientWidth ? group.displayName : null),
+-                );
+-              }}
+-              className="min-w-0 flex-1 truncate text-sm font-medium text-sidebar-foreground/90"
+-              dir={textDirection(group.displayName)}
+-            />
+-          }
+-          label={group.displayName}
+-          align="start"
+-          disabled={cutOffName !== group.displayName}
+-        >
+-          {group.displayName}
+-        </SharedTooltipTrigger>
+-        {group.pinned ? (
+-          <PinIcon
+-            aria-label={gt`Pinned`}
+-            role="img"
+-            className="size-3 shrink-0 text-sidebar-muted-foreground"
+-          />
+-        ) : null}
+-        {dot ? (
+-          <span className={cn("size-1.5 shrink-0 rounded-full", FOLDER_DOT_CLASS_NAME[dot])}>
+-            <span className="sr-only">{m(FOLDER_DOT_LABEL[dot])}</span>
+-          </span>
+-        ) : null}
+-        {/* Widens to the new-thread button while it shows; empty, it also gives back its flex gap. */}
+         <span
+-          className={cn(
+-            "flex min-w-0 shrink-0 justify-end group-hover/project-folder:min-w-4 group-has-[[data-sidebar-action-for]:focus]/project-folder:min-w-4 pointer-coarse:min-w-4",
+-            !hasCount &&
+-              "-ml-2.5 group-hover/project-folder:ml-0 group-has-[[data-sidebar-action-for]:focus]/project-folder:ml-0 pointer-coarse:ml-0",
+-          )}
++          className="min-w-14 shrink-9999 truncate text-base font-semibold text-sidebar-foreground"
++          dir={textDirection(group.displayName)}
+         >
+-          {hasCount ? (
+-            <span className="text-xs tabular-nums text-sidebar-muted-foreground group-hover/project-folder:invisible group-has-[[data-sidebar-action-for]:focus]/project-folder:invisible pointer-coarse:invisible">
+-              {hiddenThreads.length}
+-            </span>
+-          ) : null}
++          {group.displayName}
+         </span>
++      </ProjectFolderButton>
++      {/* Its own button: the row opens the project, the chevron folds it. */}
++      <button
++        type="button"
++        data-sidebar-action-for={rowId}
++        aria-expanded={!collapsed}
++        aria-label={gt`Show sessions in ${{ project: group.displayName }}`}
++        onClick={(event) => {
++          props.onToggle(group);
++          keepTypingInMain(event.nativeEvent);
++        }}
++        className={cn(
++          "absolute inset-y-0 right-0 flex w-6 cursor-pointer items-center justify-center rounded-(--control-radius) outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
++          jumpLabel !== null && "invisible",
++        )}
++      >
+         <ChevronDownIcon
+           aria-hidden
+           className={cn(
+@@ -197,8 +135,13 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
+           )}
+         />
+       </button>
+-      {/* Sits over the count, which hides on hover or focus, and left of the chevron. */}
+-      <span className="absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100">
++      {/* Left of the chevron, in a place every row keeps free for it. */}
++      <span
++        className={cn(
++          "absolute inset-y-0 right-6 flex items-center opacity-0 focus-within:opacity-100 group-hover/project-folder:opacity-100 pointer-coarse:opacity-100",
++          jumpLabel !== null && "invisible",
++        )}
++      >
+         <SharedTooltipTrigger
+           render={
+             <Button
+diff --git a/apps/web/src/components/sidebar/SidebarThreadRow.tsx b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+index c0100efffe..f5d19e735c 100644
+--- a/apps/web/src/components/sidebar/SidebarThreadRow.tsx
++++ b/apps/web/src/components/sidebar/SidebarThreadRow.tsx
+@@ -143,6 +143,7 @@ import {
+ } from "../Sidebar.snooze";
+ import { useQuietThreadShell } from "../../state/entities";
+ import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
++import { sessionStateOf } from "../projectView/projectView.logic";
+ import { ThreadSearchMatchExcerpt } from "../ThreadSearchMatch";
+ import { makeWorkspaceFileDropHandlers } from "../chat/workspaceFileDrop";
+ import { ProviderInstanceIcon } from "../chat/ProviderInstanceIcon";
+@@ -231,7 +232,7 @@ export function JumpHintBadge(props: { label: string }) {
+ export const JUMP_HINT_SLOT_CLASS_NAME =
+   "grid justify-items-end [&>*]:col-start-1 [&>*]:row-start-1 [&>:not([data-jump-hint])]:invisible";
+ 
+-function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
++export function WorkingDuration(props: { environmentId: EnvironmentId; startedAt: string | null }) {
+   const startedMs = props.startedAt !== null ? Date.parse(props.startedAt) : Number.NaN;
+   if (Number.isNaN(startedMs)) return null;
+   return <WorkingDurationLabel environmentId={props.environmentId} startedMs={startedMs} />;
+@@ -819,7 +820,11 @@ export function resolveSidebarThreadStatus(
+   gt: ReturnType<typeof useGT>,
+ ) {
+   const isUnread = hasUnseenCompletion({ ...thread, lastVisitedAt });
+-  const status = resolveThreadListRowStatus({ ...thread, lastVisitedAt });
++  // The project's mark counts a failed run until the next one, so its row says it for as long.
++  const status =
++    sessionStateOf(thread) === "failed"
++      ? "failed"
++      : resolveThreadListRowStatus({ ...thread, lastVisitedAt });
+   const wokeAtDate = wokeAt === null ? null : parseTimestampDate(wokeAt);
+   const lastVisitedDate = lastVisitedAt === undefined ? null : parseTimestampDate(lastVisitedAt);
+   const isWoke =
+diff --git a/apps/web/src/components/threadSidebarWidth.ts b/apps/web/src/components/threadSidebarWidth.ts
+index cd4e6a1c35..49b976995b 100644
+--- a/apps/web/src/components/threadSidebarWidth.ts
++++ b/apps/web/src/components/threadSidebarWidth.ts
+@@ -1,5 +1,6 @@
+ export const THREAD_SIDEBAR_WIDTH_STORAGE_KEY = "chat_thread_sidebar_width";
+-const THREAD_SIDEBAR_DEFAULT_WIDTH = 16 * 16;
++/** Room for a project's short name and two counts beside it. */
++const THREAD_SIDEBAR_DEFAULT_WIDTH = 18 * 16;
+ const THREAD_SIDEBAR_MIN_WIDTH_REM = 13;
+ const THREAD_SIDEBAR_MIN_WIDTH = THREAD_SIDEBAR_MIN_WIDTH_REM * 16;
+ export const THREAD_MAIN_CONTENT_MIN_WIDTH = 40 * 16;
+diff --git a/apps/web/src/components/ui/standalone-page.tsx b/apps/web/src/components/ui/standalone-page.tsx
+index 987c4c09a9..0f22d28d89 100644
+--- a/apps/web/src/components/ui/standalone-page.tsx
++++ b/apps/web/src/components/ui/standalone-page.tsx
+@@ -1,5 +1,6 @@
+ import type { ReactNode } from "react";
+ 
++import { WINDOW_NAME } from "../../windowBrand";
+ import { T3Wordmark } from "../T3Wordmark";
+ 
+ export function StandalonePage({ children }: { readonly children: ReactNode }) {
+@@ -23,10 +24,14 @@ export function StandalonePageHeader({
+   return (
+     <>
+       <div className="flex items-baseline justify-between gap-3 text-muted-foreground">
+-        <span className="flex items-baseline gap-1.5" role="img" aria-label="T3 Code">
++        <span
++          className="flex items-baseline gap-1.5"
++          role="img"
++          aria-label={WINDOW_NAME ?? "T3 Code"}
++        >
+           <T3Wordmark className="h-3 w-auto shrink-0 text-foreground" aria-hidden />
+           {/* oxlint-disable-next-line t3code/no-untranslated-copy -- product wordmark */}
+-          <span className="text-lg font-medium tracking-tight">Code</span>
++          <span className="text-lg font-medium tracking-tight">{WINDOW_NAME ?? "Code"}</span>
+         </span>
+         {context ? <span className="text-sm">{context}</span> : null}
+       </div>
+diff --git a/apps/web/src/components/ui/toast.tsx b/apps/web/src/components/ui/toast.tsx
+index 579a3ff0d4..a63d045d31 100644
+--- a/apps/web/src/components/ui/toast.tsx
++++ b/apps/web/src/components/ui/toast.tsx
+@@ -28,6 +28,7 @@ import { cn } from "~/lib/utils";
+ import { Button, buttonVariants } from "~/components/ui/button";
+ import { useComposerDraftStore } from "~/composerDraftStore";
+ import { useCopyToClipboard } from "~/hooks/useCopyToClipboard";
++import { useShownMainRef } from "~/components/projectView/projectViewStore";
+ import {
+   buildVisibleToastLayout,
+   hasVisibleToastAction,
+@@ -654,10 +655,13 @@ function Toasts({ position }: { position: ToastPosition }) {
+   const workingPopout = useWorkingThreadPopout();
+   const routeThreadRef = useActiveThreadRefFromRoute();
+   const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
++  const mainRef = useShownMainRef();
+   const gt = useGT();
+   const isTop = position.startsWith("top");
+-  const visibleToasts = toasts.filter((toast) =>
+-    shouldRenderThreadScopedToast(toast.data, activeThreadRef),
++  const visibleToasts = toasts.filter(
++    (toast) =>
++      shouldRenderThreadScopedToast(toast.data, activeThreadRef) ||
++      shouldRenderThreadScopedToast(toast.data, mainRef),
+   );
+   const visibleToastLayout = buildVisibleToastLayout(visibleToasts);
+ 
+@@ -817,11 +821,13 @@ function AnchoredToasts() {
+   const workingPopout = useWorkingThreadPopout();
+   const routeThreadRef = useActiveThreadRefFromRoute();
+   const activeThreadRef = workingPopout?.threadRef ?? routeThreadRef;
++  const mainRef = useShownMainRef();
+   const gt = useGT();
+   const targetDocument = workingPopout?.window.document ?? document;
+   const visibleToasts = toasts.filter(
+     (toast) =>
+-      shouldRenderThreadScopedToast(toast.data, activeThreadRef) &&
++      (shouldRenderThreadScopedToast(toast.data, activeThreadRef) ||
++        shouldRenderThreadScopedToast(toast.data, mainRef)) &&
+       toast.positionerProps?.anchor?.ownerDocument === targetDocument,
+   );
+ 
+diff --git a/apps/web/src/components/usage/UsageLimitsPooled.tsx b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+index 430f536233..3d5161b1a8 100644
+--- a/apps/web/src/components/usage/UsageLimitsPooled.tsx
++++ b/apps/web/src/components/usage/UsageLimitsPooled.tsx
+@@ -1,3 +1,4 @@
++import { formatRelativeTimeLabel } from "@t3tools/client-runtime/relative-time";
+ import {
+   CHATGPT_USAGE_URL,
+   collectHttpQuotaSources,
+@@ -125,7 +126,7 @@ function AccountAvatar({
+   return account.email ? <AccountChip email={account.email} /> : null;
+ }
+ 
+-function AccountName({
++export function AccountName({
+   account,
+   className,
+ }: {
+@@ -240,6 +241,9 @@ function SegmentPopover({
+             {resetsIn ? ` · ${resetsIn}` : ""}
+           </Row>
+         ) : null}
++        <Row label={gt({ context: "when the usage was last read" })`Updated`}>
++          {formatRelativeTimeLabel(account.limits.checkedAt, m, now)}
++        </Row>
+         {timeLeft !== null ? (
+           <Row label={gt`Even pace`}>
+             {showUsed
+@@ -282,18 +286,23 @@ function SegmentPopover({
+  * segment moves it instead of opening a second one. The payload is the segment
+  * it currently describes.
+  */
+-type SegmentPayload = Omit<Parameters<typeof SegmentPopover>[0], "now" | "onRedeem" | "badgeText">;
+-const SegmentPopoverContext = createContext<ReturnType<
++export type SegmentPayload = Omit<
++  Parameters<typeof SegmentPopover>[0],
++  "now" | "onRedeem" | "badgeText"
++>;
++export const SegmentPopoverContext = createContext<ReturnType<
+   typeof PopoverCreateHandle<SegmentPayload>
+ > | null>(null);
+ 
+-function ActiveSegmentPopover({
++export function ActiveSegmentPopover({
+   handle,
+   actions,
+   payload,
+   pools,
+   presentations,
+   now,
++  side = "top",
++  sideOffset = 6,
+ }: {
+   readonly handle: ReturnType<typeof PopoverCreateHandle<SegmentPayload>>;
+   readonly actions: RefObject<PopoverPrimitive.Root.Actions | null>;
+@@ -301,6 +310,8 @@ function ActiveSegmentPopover({
+   readonly pools: readonly LimitPool[];
+   readonly presentations: LimitPresentations;
+   readonly now: number;
++  readonly side?: "top" | "right";
++  readonly sideOffset?: number;
+ }) {
+   const available = pools.some((pool) =>
+     displayLimitWindows(pool).some((window) =>
+@@ -323,7 +334,7 @@ function ActiveSegmentPopover({
+     actions.current?.unmount();
+   }, [available, handle, actions]);
+   return (
+-    <PopoverPopup side="top" sideOffset={6}>
++    <PopoverPopup side={side} sideOffset={sideOffset}>
+       <SegmentPopover
+         {...payload}
+         badgeText={pickerInitials(payload.account, presentations)}
+diff --git a/apps/web/src/hooks/useRightPanelSheetLayout.ts b/apps/web/src/hooks/useRightPanelSheetLayout.ts
+index cb8f037d05..ab425fe639 100644
+--- a/apps/web/src/hooks/useRightPanelSheetLayout.ts
++++ b/apps/web/src/hooks/useRightPanelSheetLayout.ts
+@@ -1,4 +1,4 @@
+-import { useSyncExternalStore } from "react";
++import { createContext, use, useSyncExternalStore } from "react";
+ 
+ import { useOwnerWindow } from "../lib/ownerWindow";
+ import { RIGHT_PANEL_INLINE_LAYOUT_MEDIA_QUERY } from "../rightPanelLayout";
+@@ -19,6 +19,9 @@ function getServerSnapshot() {
+   return false;
+ }
+ 
++/** True where a chat has too little of the window for its panel to stand beside it. */
++export const NarrowThreadContext = createContext(false);
++
+ export function useRightPanelSheetLayout(): boolean {
+   const view = useOwnerWindow();
+   const subscribe = (callback: () => void) => {
+@@ -30,5 +33,9 @@ export function useRightPanelSheetLayout(): boolean {
+       view.document.removeEventListener("fullscreenchange", callback);
+     };
+   };
+-  return useSyncExternalStore(subscribe, () => readRightPanelSheetLayout(view), getServerSnapshot);
++  const narrow = use(NarrowThreadContext);
++  return (
++    useSyncExternalStore(subscribe, () => readRightPanelSheetLayout(view), getServerSnapshot) ||
++    narrow
++  );
+ }
+diff --git a/apps/web/src/hooks/useSettings.ts b/apps/web/src/hooks/useSettings.ts
+index efddd7b97b..1beda4a609 100644
+--- a/apps/web/src/hooks/useSettings.ts
++++ b/apps/web/src/hooks/useSettings.ts
+@@ -52,6 +52,7 @@ import { useAtomCommand } from "~/state/use-atom-command";
+ import { useTheme } from "./useTheme";
+ import { type M, useMessages, msg } from "gt-react";
+ import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
++import { inWindowLook } from "~/components/projectView/windowLook";
+ import { appAtomRegistry } from "~/rpc/atomRegistry";
+ 
+ const CLIENT_SETTINGS_PERSISTENCE_ERROR_SCOPE = "[CLIENT_SETTINGS]";
+@@ -62,6 +63,11 @@ const clientSettingsListeners = new Set<() => void>();
+ const clientSettingsHydrationListeners = new Set<() => void>();
+ type ClientSettingsHydrationStatus = "pending" | "ready" | "failed" | "retrying";
+ let clientSettingsSnapshot = DEFAULT_CLIENT_SETTINGS;
++/** The stored settings with this window's look over them, worked out anew when those change. */
++let shownClientSettings = {
++  stored: DEFAULT_CLIENT_SETTINGS,
++  shown: inWindowLook(DEFAULT_CLIENT_SETTINGS),
++};
+ let clientSettingsHydrationStatus: ClientSettingsHydrationStatus = "pending";
+ let clientSettingsHydrationPromise: Promise<void> | null = null;
+ let clientSettingsHydrationGeneration = 0;
+@@ -85,6 +91,13 @@ function getClientSettingsSnapshot(): ClientSettings {
+   return clientSettingsSnapshot;
+ }
+ 
++function getShownClientSettings(): ClientSettings {
++  const stored = clientSettingsSnapshot;
++  if (shownClientSettings.stored !== stored)
++    shownClientSettings = { stored, shown: inWindowLook(stored) };
++  return shownClientSettings.shown;
++}
++
+ function replaceClientSettingsSnapshot(settings: ClientSettings): void {
+   clientSettingsSnapshot = settings;
+   emitClientSettingsChange();
+@@ -278,7 +291,7 @@ function splitPatch(patch: UnifiedSettingsPatch): {
+ }
+ 
+ export function getClientSettings(): ClientSettings {
+-  return getClientSettingsSnapshot();
++  return getShownClientSettings();
+ }
+ 
+ export function isClientSettingsHydrated(): boolean {
+@@ -306,7 +319,8 @@ export function useClientSettingsHydrationStatus(): ClientSettingsHydrationStatu
+   );
+ }
+ 
+-const getDefaultClientSettings = () => DEFAULT_CLIENT_SETTINGS;
++const DEFAULT_SHOWN_SETTINGS = inWindowLook(DEFAULT_CLIENT_SETTINGS);
++const getDefaultClientSettings = () => DEFAULT_SHOWN_SETTINGS;
+ const selectWholeClientSettings = (settings: ClientSettings) => settings;
+ 
+ /** Structurally equal selections retain their reference and skip rendering. */
+@@ -315,7 +329,7 @@ export function useClientSettings<T = ClientSettings>(
+ ): T {
+   return useSyncExternalStoreWithSelector(
+     subscribeClientSettings,
+-    getClientSettingsSnapshot,
++    getShownClientSettings,
+     getDefaultClientSettings,
+     selector ?? (selectWholeClientSettings as (settings: ClientSettings) => T),
+     Equal.equals,
+diff --git a/apps/web/src/hooks/useSidebarProjectGroups.ts b/apps/web/src/hooks/useSidebarProjectGroups.ts
+index c05c47eaae..7b840c3d13 100644
+--- a/apps/web/src/hooks/useSidebarProjectGroups.ts
++++ b/apps/web/src/hooks/useSidebarProjectGroups.ts
+@@ -14,6 +14,7 @@ import type { SidebarProjectSortOrder } from "@t3tools/contracts/settings";
+ import * as Atom from "effect/reactivity/Atom";
+ import { useMessages } from "gt-react";
+ 
++import { placeProjects, useWindowChoices } from "../components/projectView/windowChoices";
+ import { orderItemsByPreferredIds } from "../components/Sidebar.logic";
+ import { buildSidebarProjectSnapshots } from "../sidebarProjectGrouping";
+ import { useEnvironmentIdentities, usePrimaryEnvironmentId } from "../state/environments";
+@@ -21,8 +22,12 @@ import { useProjects } from "../state/entities";
+ import { environmentProjects } from "../state/projects";
+ import { environmentThreadShells } from "../state/threads";
+ import { legacyProjectCwdPreferenceKey, useUiStateStore } from "../uiStateStore";
++import type { Project } from "../types";
+ import { useClientSettings } from "./useSettings";
+ 
++const pinTimeOf = ({ pinnedAt }: Project): number =>
++  pinnedAt ? Date.parse(pinnedAt) : Number.MAX_SAFE_INTEGER;
++
+ interface ProjectSortRankEntry {
+   readonly physicalProjectKey: string;
+   readonly threadRank: number | null;
+@@ -184,12 +189,16 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
+       legacyProjectCwdPreferenceKey(project.workspaceRoot),
+     ],
+   });
++  // Set by hand, the order is the one they were pinned in, so each keeps its number.
++  const placedProjects = orderedProjects.toSorted(
++    (left, right) => pinTimeOf(left) - pinTimeOf(right),
++  );
+   const labels = new Map(
+     environments.map((environment) => [environment.environmentId, environment.label] as const),
+   );
+   const unsortedGroups = buildSidebarProjectSnapshots(
+     {
+-      projects: sortOrder === "manual" ? orderedProjects : projects,
++      projects: sortOrder === "manual" ? placedProjects : projects,
+       excludedEnvironmentIds,
+       groupScratchProjects: true,
+       settings: groupingSettings,
+@@ -198,5 +207,13 @@ export function useSidebarProjectGroups(excludedEnvironmentIds?: ReadonlySet<Env
+     },
+     resolve,
+   );
+-  return sortLogicalProjectsByRanks(unsortedGroups, ranks);
++  const order = useWindowChoices((settings) => settings.order);
++  const groups = sortLogicalProjectsByRanks(
++    // One project on several machines goes by its name on this one, not by its repository's.
++    unsortedGroups.map((group) =>
++      group.isScratch ? group : { ...group, displayName: group.title },
++    ),
++    ranks,
++  );
++  return sortOrder === "manual" ? placeProjects(groups, order) : groups;
+ }
+diff --git a/apps/web/src/hooks/useThreadActionMenu.ts b/apps/web/src/hooks/useThreadActionMenu.ts
+index 972e781ebe..bb2fdd7e97 100644
+--- a/apps/web/src/hooks/useThreadActionMenu.ts
++++ b/apps/web/src/hooks/useThreadActionMenu.ts
+@@ -5,9 +5,10 @@ import {
+   useSetThreadGroups,
+ } from "../components/ThreadGroupDialog";
+ import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
+-import { scopeProjectRef } from "@t3tools/client-runtime/environment";
++import { scopedThreadKey, scopeProjectRef } from "@t3tools/client-runtime/environment";
+ import { requestCustomSnooze } from "../components/customSnoozeDialogStore";
+ import { openGuestShareDialog } from "../components/chat/guestShareDialogState";
++import { useProjectViewStore } from "../components/projectView/projectViewStore";
+ import {
+   type AtomCommandResult,
+   isAtomCommandInterrupted,
+@@ -148,6 +149,8 @@ export function useThreadActionMenu(input: {
+     const groups = joinableGroups([thread]);
+     // The menu item the user reads decides the action, also when the pop-out closes meanwhile.
+     const wasPoppedOut = isThreadPoppedOut(threadRef);
++    // The window is laid out around the main thread, so nothing in its own menu takes it away.
++    const isMain = useProjectViewStore.getState().mainKey === scopedThreadKey(threadRef);
+     const items = buildThreadActionMenuItems(
+       {
+         canOperate: readEnvironmentScope(threadRef.environmentId, AuthOrchestrationOperateScope),
+@@ -177,7 +180,7 @@ export function useThreadActionMenu(input: {
+         ...(shortcutLabel ? { shortcutLabel } : {}),
+       },
+       m,
+-    );
++    ).filter(({ id }) => !isMain || (id !== "archive" && id !== "delete"));
+     const run = async (action: ThreadActionMenuId) => {
+       const api = readLocalApi();
+       if (!api) return;
+diff --git a/apps/web/src/hooks/useThreadActions.ts b/apps/web/src/hooks/useThreadActions.ts
+index 246afda850..58d92d0bd2 100644
+--- a/apps/web/src/hooks/useThreadActions.ts
++++ b/apps/web/src/hooks/useThreadActions.ts
+@@ -28,6 +28,7 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
+ import { type M, getMessages, useMessages, msg, part, plural } from "gt-react";
+ import { useRouter } from "@tanstack/react-router";
+ 
++import { HAS_SPLIT } from "../components/projectView/windowLook";
+ import { getFallbackThreadIdAfterDelete, pinOrderKeyBetween } from "../components/Sidebar.logic";
+ import { useComposerDraftStore } from "../composerDraftStore";
+ import { environmentSession, readEnvironmentScope } from "../state/session";
+@@ -538,10 +539,12 @@ export function useThreadActions() {
+     });
+ 
+     if (shouldNavigateToDraft && !navigatedDuringArchive) {
+-      const navigationResult = await settlePromise(() =>
+-        handleNewThread(
+-          readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
+-        ),
++      const navigationResult = await settlePromise<unknown>(() =>
++        HAS_SPLIT
++          ? router.navigate({ to: "/" })
++          : handleNewThread(
++              readNewThreadProjectRef(scopeProjectRef(thread.environmentId, thread.projectId)),
++            ),
+       );
+       if (navigationResult._tag === "Failure") {
+         return navigationResult;
+@@ -827,9 +830,10 @@ export function useThreadActions() {
+     clearDeletedThreadPanelState(threadRef);
+ 
+     if (shouldNavigateToFallback && !navigatedDuringDelete) {
+-      const fallbackThread = fallbackThreadId
+-        ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
+-        : null;
++      const fallbackThread =
++        fallbackThreadId && !HAS_SPLIT
++          ? readThreadShell(scopeThreadRef(threadRef.environmentId, fallbackThreadId))
++          : null;
+       await navigateAfterThreadDeletion(() =>
+         fallbackThread
+           ? router.navigate({
+diff --git a/apps/web/src/index.css b/apps/web/src/index.css
+index 318598b516..d4bbe1b515 100644
+--- a/apps/web/src/index.css
++++ b/apps/web/src/index.css
+@@ -1,6 +1,7 @@
+ /* Clerk injects its component styles into the clerk layer (clerkAppearance.cssLayerName). */
+ @layer theme, base, clerk, components, utilities;
+ @import "tailwindcss";
++@import "./components/projectView/projectView.css" layer(components);
+ /* The terminal surface builds its DOM with utility classes from the shared package. */
+ @source "../../../packages/terminal-ghostty/src";
+ 
+@@ -1093,6 +1094,107 @@ html[data-mobile-composer-route-transition="true"]::view-transition-old(t3-mobil
+     --stage-night-line: color-mix(in oklch, var(--stage-art-line) 82%, oklch(1 0 0));
+   }
+ 
++  /* A project's pane keeps the blueprint and takes the colour of the project's icon. */
++  [data-project-art] {
++    --stage-art-top: oklch(0.77 calc(0.12 * var(--project-chroma)) calc(var(--project-hue) - 10));
++    --stage-art-mid: oklch(0.6 calc(0.17 * var(--project-chroma)) var(--project-hue));
++    --stage-art-bottom: oklch(0.42 calc(0.16 * var(--project-chroma)) calc(var(--project-hue) + 6));
++    --stage-art-highlight: oklch(
++      0.955 calc(0.04 * var(--project-chroma)) calc(var(--project-hue) - 14)
++    );
++    --stage-art-secondary: oklch(
++      0.79 calc(0.12 * var(--project-chroma)) calc(var(--project-hue) - 10)
++    );
++    --stage-art-tertiary: oklch(
++      0.69 calc(0.16 * var(--project-chroma)) calc(var(--project-hue) + 18)
++    );
++    --stage-art-line: oklch(0.965 calc(0.025 * var(--project-chroma)) calc(var(--project-hue) - 8));
++    --stage-art-celeste-highlight: var(--stage-art-highlight);
++    --stage-art-celeste-secondary: var(--stage-art-secondary);
++    --stage-art-violet-highlight: var(--stage-art-highlight);
++    --stage-art-grid-line: var(--stage-art-line);
++
++    @variant dark {
++      --stage-art-top: oklch(0.585 calc(0.14 * var(--project-chroma)) calc(var(--project-hue) - 6));
++      --stage-art-mid: oklch(0.45 calc(0.14 * var(--project-chroma)) var(--project-hue));
++      --stage-art-bottom: oklch(
++        0.285 calc(0.1 * var(--project-chroma)) calc(var(--project-hue) + 6)
++      );
++    }
++  }
++  [data-project-art="gray"] {
++    --project-hue: 260;
++    --project-chroma: 0.12;
++  }
++  [data-project-art="red"] {
++    --project-hue: 27;
++    --project-chroma: 1;
++  }
++  [data-project-art="orange"] {
++    --project-hue: 48;
++    --project-chroma: 0.95;
++  }
++  [data-project-art="amber"] {
++    --project-hue: 68;
++    --project-chroma: 0.85;
++  }
++  [data-project-art="yellow"] {
++    --project-hue: 92;
++    --project-chroma: 0.8;
++  }
++  [data-project-art="lime"] {
++    --project-hue: 125;
++    --project-chroma: 0.9;
++  }
++  [data-project-art="green"] {
++    --project-hue: 148;
++    --project-chroma: 0.9;
++  }
++  [data-project-art="emerald"] {
++    --project-hue: 163;
++    --project-chroma: 0.8;
++  }
++  [data-project-art="teal"] {
++    --project-hue: 178;
++    --project-chroma: 0.75;
++  }
++  [data-project-art="cyan"] {
++    --project-hue: 190;
++    --project-chroma: 0.75;
++  }
++  [data-project-art="sky"] {
++    --project-hue: 204;
++    --project-chroma: 0.85;
++  }
++  [data-project-art="blue"] {
++    --project-hue: 236;
++    --project-chroma: 0.95;
++  }
++  [data-project-art="indigo"] {
++    --project-hue: 274;
++    --project-chroma: 1.05;
++  }
++  [data-project-art="violet"] {
++    --project-hue: 289;
++    --project-chroma: 1.1;
++  }
++  [data-project-art="purple"] {
++    --project-hue: 322;
++    --project-chroma: 1.1;
++  }
++  [data-project-art="fuchsia"] {
++    --project-hue: 334;
++    --project-chroma: 1.1;
++  }
++  [data-project-art="pink"] {
++    --project-hue: 0;
++    --project-chroma: 1.05;
++  }
++  [data-project-art="rose"] {
++    --project-hue: 14;
++    --project-chroma: 1.05;
++  }
++
+   :is(
+     html[data-theme-id="t3-chat"],
+     html[data-theme-id="grove"],
+diff --git a/apps/web/src/lib/sideChatPane.ts b/apps/web/src/lib/sideChatPane.ts
+index 9700044fca..6e0e77b9e7 100644
+--- a/apps/web/src/lib/sideChatPane.ts
++++ b/apps/web/src/lib/sideChatPane.ts
+@@ -30,8 +30,11 @@ export function isInSideChatPane(target: EventTarget | null): boolean {
+ export interface SideChatParentPanel {
+   /** The thread whose panel shows the embedded one. */
+   readonly hostRef: ScopedThreadRef;
+-  readonly openToolDiff: (target: ToolCallDiffTarget) => void;
+-  readonly runShellCommand: (command: string) => void;
++  readonly openToolDiff?: (target: ToolCallDiffTarget) => void;
++  readonly runShellCommand?: (command: string) => void;
++  /** Set only by the main thread's half: where its own panel shows, null while it has no place. */
++  readonly ownPanel?: HTMLElement | "sheet" | null;
++  readonly placeholder?: string;
+ }
+ 
+ /**
+diff --git a/apps/web/src/lib/workspaceFocus.ts b/apps/web/src/lib/workspaceFocus.ts
+index 2960938c4d..f1461451b1 100644
+--- a/apps/web/src/lib/workspaceFocus.ts
++++ b/apps/web/src/lib/workspaceFocus.ts
+@@ -32,8 +32,14 @@ export interface WorkspaceFocusTarget {
+   area: string;
+   selector?: string;
+   restore?: boolean;
++  /** Only in this half of the window, by its `data-workspace-half`. */
++  half?: string;
+ }
+ 
++/** The main thread's half or the project's, for an element inside one. */
++const workspaceHalf = (element: Element) =>
++  element.closest<HTMLElement>("[data-workspace-half]")?.dataset.workspaceHalf;
++
+ function workspaceArea(element: Element): HTMLElement | null {
+   const area = element.closest<HTMLElement>(AREA_SELECTOR);
+   if (area) return area;
+@@ -109,6 +115,7 @@ function revealInScrollers(target: HTMLElement) {
+ export function createWorkspaceFocusController(doc: Document) {
+   const lastFocused = new Map<string, HTMLElement>();
+   let lastArea: string | undefined;
++  let lastHalf: string | undefined;
+   // An area that took focus itself from the keyboard, or the non-tabbable default (the
+   // conversation's scroller) standing in for it. Chromium's :focus-visible also matches a
+   // clicked area after any later key press, so the ring and window return read this mark.
+@@ -138,6 +145,7 @@ export function createWorkspaceFocusController(doc: Document) {
+     const arrived = event.target !== previousTarget;
+     previousTarget = event.target;
+     if (!isHTMLElementOfAnyWindow(event.target)) return;
++    lastHalf = workspaceHalf(event.target) ?? lastHalf;
+     const area = workspaceArea(event.target);
+     if (!area?.dataset.workspaceArea) return;
+     if (arrived && standsInFor(event.target, area)) markKeyboardArea(event.target);
+@@ -228,10 +236,24 @@ export function createWorkspaceFocusController(doc: Document) {
+     }
+     return false;
+   };
+-  const focus = (name: string, restore = true, selector?: string, keepScroll = false) => {
+-    const areas = Array.from(doc.querySelectorAll<HTMLElement>(AREA_SELECTOR)).filter(
+-      isWorkspaceElementVisible,
+-    );
++  const focus = (
++    name: string,
++    restore = true,
++    selector?: string,
++    keepScroll = false,
++    half?: string,
++  ) => {
++    // Two chats side by side share area names; the one last in use goes first.
++    const areas = Array.from(doc.querySelectorAll<HTMLElement>(AREA_SELECTOR))
++      .filter(
++        (element) =>
++          (half === undefined || workspaceHalf(element) === half) &&
++          isWorkspaceElementVisible(element),
++      )
++      .sort(
++        (left, right) =>
++          Number(workspaceHalf(right) === lastHalf) - Number(workspaceHalf(left) === lastHalf),
++      );
+     const area =
+       name === "content"
+         ? (areas.find((element) => element.dataset.workspaceArea === "composer") ??
+@@ -436,7 +458,8 @@ export function createWorkspaceFocusController(doc: Document) {
+   const schedule = () => {
+     cancelAnimationFrame(frame);
+     frame = requestAnimationFrame(() => {
+-      if (pending && focus(pending.area, pending.restore, pending.selector)) cancelRequest();
++      if (pending && focus(pending.area, pending.restore, pending.selector, false, pending.half))
++        cancelRequest();
+     });
+   };
+   const request = (target: WorkspaceFocusTarget) => {
+diff --git a/apps/web/src/markdown/wordsHast.ts b/apps/web/src/markdown/wordsHast.ts
+index db3d6bddb0..b59dd34359 100644
+--- a/apps/web/src/markdown/wordsHast.ts
++++ b/apps/web/src/markdown/wordsHast.ts
+@@ -45,8 +45,11 @@ export interface MarkdownExtensions {
+   readonly userMessage?: boolean;
+   /** Spaces typed at the start of a line show, as the composer showed them (keepLeadingWhitespace). */
+   readonly leadingWhitespace?: boolean;
+-  /** A saved file's Markdown, which must not load URLs or act: links, images and HTML are text. */
+-  readonly inert?: boolean;
++  /**
++   * A saved file's Markdown, which must not load URLs or act: links, images and HTML are text.
++   * `"keep-code"` leaves inline code its look, without the link to the file it names.
++   */
++  readonly inert?: boolean | "keep-code";
+   /**
+    * The whole message flattened to one line of text and math, or `fallback` when empty.
+    * `html: "text"` shows raw HTML as its source instead of dropping it.
+@@ -1865,14 +1868,14 @@ function flattenPreview(tree: Root, preview: NonNullable<MarkdownExtensions["pre
+ }
+ 
+ /** Links become their text, images their alt text, inline code plain text, Mermaid plain code. */
+-function makeInert(node: Root | Element) {
++function makeInert(node: Root | Element, keepCode: boolean) {
+   const children = node.children as ElementContent[];
+   let expanded: ReturnType<typeof expandChildren> | undefined;
+   for (let index = 0; index < children.length; index++) {
+     const child = children[index]!;
+     if (child.type !== "element") continue;
+     if (child.tagName === "a") {
+-      makeInert(child);
++      makeInert(child, keepCode);
+       if (child.children.length === 1) children[index] = child.children[0]!;
+       else (expanded ??= expandChildren(children)).replace(index, child.children);
+       continue;
+@@ -1882,7 +1885,8 @@ function makeInert(node: Root | Element) {
+       continue;
+     }
+     if (child.tagName === "code" && child.properties.dataInlineCode !== undefined) {
+-      children[index] = { type: "text", value: textOf(child) };
++      if (keepCode) delete child.properties.dataInlineCode;
++      else children[index] = { type: "text", value: textOf(child) };
+       continue;
+     }
+     if (
+@@ -1891,7 +1895,7 @@ function makeInert(node: Root | Element) {
+     ) {
+       child.properties.className = ["language-text"];
+     }
+-    makeInert(child);
++    makeInert(child, keepCode);
+   }
+   if (expanded) node.children = expanded.finish();
+ }
+@@ -2040,7 +2044,7 @@ export function wordsHast(markdown: string, options: WordsHastOptions): Root {
+   }
+   if (walk.math.size > 0) restoreMath(hast, walk.math);
+   if (extensions.footnotes) applyFootnoteMode(hast, extensions.footnotes);
+-  if (extensions.inert) makeInert(hast);
++  if (extensions.inert) makeInert(hast, extensions.inert === "keep-code");
+   if (extensions.preview) return flattenPreview(hast, extensions.preview);
+   addHeadingIds(hast);
+   addTextDirection(hast as never);
+diff --git a/apps/web/src/projectIdentity.ts b/apps/web/src/projectIdentity.ts
+index ad0060a82e..e051aaf52f 100644
+--- a/apps/web/src/projectIdentity.ts
++++ b/apps/web/src/projectIdentity.ts
+@@ -1,5 +1,5 @@
+ import { PROJECT_ICON_COLORS } from "./projectIconColors";
+-import type { ProjectIconColor } from "@t3tools/contracts/project";
++import type { ProjectIconColor, ProjectIconOverride } from "@t3tools/contracts/project";
+ import { projectMonogram } from "@t3tools/shared/projectMonogram";
+ 
+ export interface ProjectIdentity {
+@@ -26,3 +26,58 @@ export function deriveProjectIdentity(projectName: string): ProjectIdentity {
+     color: projectColor(projectName),
+   };
+ }
++
++/** Colours that stay apart beside each other, for projects whose icon brings none. */
++const OWN_COLORS: ReadonlyArray<ProjectIconColor> = [
++  "purple",
++  "blue",
++  "lime",
++  "indigo",
++  "orange",
++  "rose",
++  "emerald",
++  "cyan",
++  "yellow",
++  "violet",
++  "fuchsia",
++  "teal",
++  "amber",
++  "sky",
++  "red",
++];
++
++/**
++ * A colour for each project, by its key: the one picked for it, else the one its icon was given,
++ * else the first that no other project has. The oldest choose first, so a new project changes the
++ * colour of none; archived ones take what is left.
++ */
++export function projectColorsOf(
++  projects: ReadonlyArray<{
++    readonly projectKey: string;
++    readonly projectIcon?: ProjectIconOverride | null | undefined;
++    readonly displayName: string;
++    readonly createdAt: string;
++    readonly archived: boolean;
++  }>,
++  picked: Readonly<Record<string, ProjectIconColor>>,
++): ReadonlyMap<string, ProjectIconColor> {
++  const colors = new Map<string, ProjectIconColor>();
++  for (const { projectKey, projectIcon } of projects) {
++    const color =
++      picked[projectKey] ?? (projectIcon && "color" in projectIcon ? projectIcon.color : undefined);
++    if (color !== undefined) colors.set(projectKey, color);
++  }
++  for (const project of projects.toSorted(
++    (left, right) =>
++      Number(left.archived) - Number(right.archived) ||
++      left.createdAt.localeCompare(right.createdAt),
++  )) {
++    if (colors.has(project.projectKey)) continue;
++    const taken = new Set(colors.values());
++    colors.set(
++      project.projectKey,
++      OWN_COLORS.find((color) => !taken.has(color)) ?? projectColor(project.displayName),
++    );
++  }
++  return colors;
++}
+diff --git a/apps/web/src/routes/_chat.tsx b/apps/web/src/routes/_chat.tsx
+index c65ed39028..9e7997c803 100644
+--- a/apps/web/src/routes/_chat.tsx
++++ b/apps/web/src/routes/_chat.tsx
+@@ -1,5 +1,7 @@
+ import { Outlet, createFileRoute, redirect } from "@tanstack/react-router";
+ 
++import { HAS_SPLIT } from "../components/projectView/windowLook";
++import { WorkspaceSplit } from "../components/projectView/WorkspaceSplit";
+ import { ThreadRouteView } from "../components/ThreadRouteView";
+ import { GlobalVoiceInputIndicator } from "../components/chat/GlobalVoiceInputIndicator";
+ import { isAppModalPage } from "../components/sidebar/mainAppLocation";
+@@ -17,7 +19,9 @@ function ChatRouteLayout() {
+       {shownTarget?.kind === "server" && !modalOpen ? (
+         <ThreadLinkPrompt threadRef={shownTarget.threadRef} />
+       ) : null}
+-      {shownTarget ? (
++      {HAS_SPLIT ? (
++        <WorkspaceSplit shownTarget={shownTarget} modalOpen={modalOpen} />
++      ) : shownTarget ? (
+         <ThreadRouteView target={shownTarget} background={modalOpen} />
+       ) : modalOpen ? (
+         <SidebarInset className="h-dvh" />
+diff --git a/apps/web/src/speech/browserPcmCapture.ts b/apps/web/src/speech/browserPcmCapture.ts
+index 55d4aed75f..478dcd2cdd 100644
+--- a/apps/web/src/speech/browserPcmCapture.ts
++++ b/apps/web/src/speech/browserPcmCapture.ts
+@@ -18,6 +18,10 @@ import {
+ 
+ const isVoiceTranscriptionError = Schema.is(VoiceTranscriptionError);
+ 
++/** The microphone, a Bluetooth one above all, hands over the last word after the user stops. */
++const LAST_WORD_MS = 400;
++/** Half a second at 16 kHz: a speech model may drop a word right at the end of its sound. */
++const TRAILING_SILENCE_SAMPLES = 8_000;
+ /** A track can mute for a moment (a device renegotiating) and recover with the take intact. */
+ const MUTE_GRACE_MS = 1_000;
+ 
+@@ -183,6 +187,8 @@ export function createBrowserPcmCapture(
+       recordingStarted = undefined;
+     },
+     stop: async () => {
++      if (!worklet) return;
++      if (!signal?.aborted) await new Promise((resolve) => setTimeout(resolve, LAST_WORD_MS));
+       if (!worklet) return;
+       if (signal?.aborted) {
+         cleanupCapture();
+@@ -199,7 +205,10 @@ export function createBrowserPcmCapture(
+       worklet.port.postMessage("stop");
+       try {
+         await pending;
+-        if (!feed && chunks.length) {
++        const silence = new Float32Array(TRAILING_SILENCE_SAMPLES);
++        if (feed) feed(silence);
++        else if (chunks.length) {
++          chunks.push(silence);
+           const blob = new Blob(chunks, { type: "application/octet-stream" });
+           recordingUri = URL.createObjectURL(blob);
+         }
+diff --git a/apps/web/src/speech/browserVoiceInput.browser.test.ts b/apps/web/src/speech/browserVoiceInput.browser.test.ts
+index f66fdd2f55..5a7fa75e6d 100644
+--- a/apps/web/src/speech/browserVoiceInput.browser.test.ts
++++ b/apps/web/src/speech/browserVoiceInput.browser.test.ts
+@@ -24,6 +24,8 @@ vi.mock("../connection/runtime", async () => {
+   };
+ });
+ 
++const TRAILING_SILENCE = new Float32Array(8_000);
++
+ function capture() {
+   let receive: ((event: { data: Float32Array | "stopped" }) => void) | undefined;
+   const stopTrack = vi.fn();
+@@ -185,6 +187,7 @@ it("retains all PCM until stop, retries batch audio, and captures preferences be
+       Math.fround(0.1),
+       Math.fround(0.2),
+       Math.fround(0.3),
++      ...TRAILING_SILENCE,
+     ]);
+     expect(request.options.speechLanguage).toBe("fr");
+   }
+@@ -234,7 +237,7 @@ it("streams the opening audio in order when the destination becomes ready during
+   await vi.waitFor(() => expect(feed).toHaveBeenCalledExactlyOnceWith(opening));
+   microphone.feed(continuing);
+   await platform.recorder.stop();
+-  expect(feed.mock.calls).toEqual([[opening], [continuing]]);
++  expect(feed.mock.calls).toEqual([[opening], [continuing], [TRAILING_SILENCE]]);
+   expect(platform.recorder.uri).toBeNull();
+   await expect(transcription.streaming?.finish({ signal: abort.signal })).resolves.toBe("hello");
+ });
+diff --git a/apps/web/src/speech/useDictationShortcut.ts b/apps/web/src/speech/useDictationShortcut.ts
+index 73f15cedd7..ad05c197e8 100644
+--- a/apps/web/src/speech/useDictationShortcut.ts
++++ b/apps/web/src/speech/useDictationShortcut.ts
+@@ -66,7 +66,10 @@ function ownsShortcut(targets: ShortcutTargets, id: symbol, view: Window) {
+   if (busy) return busy[0] === id;
+   const focused =
+     entries.find(([, read]) => read().ownsFocus?.()) ??
+-    entries.find(([, read]) => read().targetRef?.current?.contains(view.document.activeElement));
++    entries.find(([, read]) => read().targetRef?.current?.contains(view.document.activeElement)) ??
++    entries.find(([, read]) =>
++      read().targetRef?.current?.closest("[data-main-pane]")?.contains(view.document.activeElement),
++    );
+   if (focused) return focused[0] === id;
+   return entries.find(([, read]) => !read().targetRef && !read().ownsFocus)?.[0] === id;
+ }
+diff --git a/apps/web/src/vite-env.d.ts b/apps/web/src/vite-env.d.ts
+index 7755de0dcd..d9bed22106 100644
+--- a/apps/web/src/vite-env.d.ts
++++ b/apps/web/src/vite-env.d.ts
+@@ -18,6 +18,11 @@ interface ImportMetaEnv {
+   readonly VITE_RELAY_OTLP_TRACES_TOKEN: string;
+   readonly T3CODE_DESKTOP_UPDATE_REPOSITORY: string;
+   readonly APP_VERSION: string;
++  readonly VITE_T3_OWN_WINDOW?: string;
++  readonly VITE_WINDOW_NAME?: string;
++  readonly VITE_WINDOW_BUILD?: string;
++  readonly VITE_WINDOW_SOURCE?: string;
++  readonly VITE_WINDOW_KEY?: string;
+ }
+ 
+ interface ImportMeta {
+diff --git a/packages/shared/src/usageLimits.ts b/packages/shared/src/usageLimits.ts
+index 64cc952d51..19f1520086 100644
+--- a/packages/shared/src/usageLimits.ts
++++ b/packages/shared/src/usageLimits.ts
+@@ -236,7 +236,9 @@ function cursorUsageWindowRank(id: string): number {
+   return rank < 0 ? CURSOR_USAGE_WINDOWS.length : rank;
+ }
+ 
+-function providersWithLimits(providers: readonly ServerProvider[]): readonly ServerProvider[] {
++export function providersWithLimits(
++  providers: readonly ServerProvider[],
++): readonly ServerProvider[] {
+   return providers.filter(
+     (provider) =>
+       provider.enabled &&

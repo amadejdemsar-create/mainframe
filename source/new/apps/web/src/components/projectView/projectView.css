@@ -1,0 +1,1531 @@
+/*
+ * What sessions do, drawn: the way to their goal, their steps, and the last hours of all projects.
+ * A state and a kind of work have one colour in the whole window.
+ */
+:root {
+  --pv-write: #14b06a;
+  --pv-run: #1f8ff2;
+  --pv-read: #8268ee;
+  --pv-think: #5a36da;
+  --pv-working: #1f8ff2;
+  --pv-done: #109b5c;
+  --pv-needs: #f59300;
+  --pv-needs-ink: #b84a00;
+  --pv-failed: #dc2f45;
+  --pv-deep: #7db9ff;
+  /* For lines and rings; text uses the theme's muted colour, which reads at any size. */
+  --pv-faint: #9b9ba3;
+  --pv-guide: rgb(24 24 27 / 0.1);
+  /* How much darker a state's colour is as text, so that small words read on white. */
+  --pv-ink: 24%;
+  --pv-glow: 0;
+  --pv-grain: soft-light;
+  --pv-noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 1.6 -.35'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)'/%3E%3C/svg%3E");
+  --pv-ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  @variant dark {
+    --pv-write: #3ce294;
+    --pv-run: #4db5ff;
+    --pv-read: #9d89fa;
+    --pv-think: #6b49f0;
+    --pv-working: #4db5ff;
+    --pv-done: #3ce294;
+    --pv-needs: #ffb224;
+    --pv-needs-ink: #ffb224;
+    --pv-failed: #ff5b6e;
+    --pv-deep: #2450ff;
+    --pv-faint: #6d6d73;
+    --pv-guide: rgb(255 255 255 / 0.12);
+    --pv-ink: 0%;
+    --pv-glow: 1;
+    --pv-grain: overlay;
+  }
+}
+
+/* The cards are as dark as the window behind them. */
+.pv {
+  @variant dark {
+    --popover: #0b0b0c;
+  }
+}
+
+/* The colour of a session's state, for everything drawn inside. */
+.pv-state {
+  --pv-c: var(--pv-working);
+  --pv-t: color-mix(in srgb, var(--pv-c), #000 var(--pv-ink));
+
+  /* Only work comes out of the deep blue; the other states come out of their own dark. */
+  &:not([data-state="working"]) {
+    --pv-deep: color-mix(in srgb, var(--pv-c) 40%, var(--popover));
+  }
+}
+.pv-state:is([data-state="done"], [data-state="unread"]) {
+  --pv-c: var(--pv-done);
+}
+.pv-state[data-state="needs"] {
+  --pv-c: var(--pv-needs);
+  --pv-t: var(--pv-needs-ink);
+}
+.pv-state:is([data-state="failed"], [data-state="limited"]) {
+  --pv-c: var(--pv-failed);
+}
+.pv-state:is([data-state="stopped"], [data-state="offline"], [data-state="idle"]) {
+  --pv-c: var(--pv-faint);
+}
+
+.pv-state-text {
+  color: var(--pv-t);
+}
+
+/* ---------- the way to the goal ---------- */
+.pv-goal {
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  min-height: 24px;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 24px;
+  letter-spacing: -0.014em;
+  text-wrap: pretty;
+}
+.pv-count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  color: var(--muted-foreground);
+
+  b {
+    font-size: 21px;
+    font-weight: 600;
+    color: var(--foreground);
+  }
+}
+.pv-request {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 21px;
+  color: var(--muted-foreground);
+  text-wrap: pretty;
+}
+.pv-path {
+  position: relative;
+  height: 45px;
+  margin: 11px 9px 0 3px;
+
+  > i {
+    position: absolute;
+    top: 9px;
+  }
+}
+.pv-path-ahead {
+  right: 0;
+  left: var(--pv-at);
+  height: 3px;
+  margin-top: -1.5px;
+  background: repeating-linear-gradient(90deg, var(--pv-faint) 0 5px, transparent 5px 10px);
+  opacity: 0.75;
+}
+.pv-path-done {
+  left: 0;
+  width: var(--pv-at);
+  height: 4px;
+  margin-top: -2px;
+  border-radius: 2px;
+  background: var(--pv-noise), linear-gradient(90deg, var(--pv-deep), var(--pv-c));
+  background-blend-mode: var(--pv-grain), normal;
+  box-shadow: 0 0 calc(14px * var(--pv-glow)) color-mix(in srgb, var(--pv-c) 45%, transparent);
+  transition: width 0.9s var(--pv-ease);
+}
+.pv-path-stop {
+  width: 11px;
+  height: 11px;
+  margin: -5.5px 0 0 -5.5px;
+  border: 2.5px solid var(--pv-faint);
+  border-radius: 50%;
+  background: var(--popover);
+  transition:
+    border-color 0.4s 0.5s,
+    background 0.4s 0.5s;
+
+  &[data-past] {
+    border-color: var(--pv-c);
+    background: var(--pv-c);
+    box-shadow: inset 0 0 0 1.5px var(--popover);
+  }
+}
+.pv-path-flag {
+  right: -9px;
+  width: 20px;
+  height: 20px;
+  margin-top: -14px;
+  color: var(--muted-foreground);
+}
+.pv-path-here {
+  left: var(--pv-at);
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 3.5px solid var(--pv-c);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--pv-c) 24%, transparent),
+    0 0 calc(24px * var(--pv-glow)) 4px color-mix(in srgb, var(--pv-c) 60%, transparent);
+  transition: left 0.9s var(--pv-ease);
+}
+.pv-path-name {
+  position: absolute;
+  top: 24px;
+  margin: 0 -3px;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
+  color: var(--muted-foreground);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+
+  &[data-here] {
+    overflow: visible;
+    font-weight: 650;
+    color: var(--foreground);
+  }
+}
+.pv-way[data-reached] {
+  --pv-c: var(--pv-done);
+  --pv-deep: color-mix(in srgb, var(--pv-done) 40%, var(--popover));
+
+  .pv-path-here {
+    display: none;
+  }
+  .pv-path-flag {
+    color: var(--pv-done);
+    filter: drop-shadow(
+      0 0 calc(8px * var(--pv-glow)) color-mix(in srgb, var(--pv-done) 60%, transparent)
+    );
+  }
+}
+/* The same way in one line of a list. */
+.pv-mini {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  align-items: center;
+
+  i {
+    width: 9px;
+    height: 4px;
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--pv-faint) 55%, transparent);
+  }
+  b {
+    margin-left: 5px;
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: -0.03em;
+  }
+  i[data-past] {
+    background: var(--pv-c);
+  }
+  i[data-here] {
+    background: linear-gradient(
+      90deg,
+      var(--pv-c) 50%,
+      color-mix(in srgb, var(--pv-faint) 55%, transparent) 50%
+    );
+  }
+}
+
+/* A project's sessions as one bar: filled when done, striped at work, hollow while they wait. */
+.pv-segment {
+  flex: 1;
+  min-width: 0;
+  height: 9px;
+  border: 1.5px solid var(--pv-c);
+
+  &:first-child {
+    border-radius: 5px 0 0 5px;
+  }
+  &:last-child {
+    border-radius: 0 5px 5px 0;
+  }
+  &:only-child {
+    border-radius: 5px;
+  }
+  &:is(
+    [data-state="done"],
+    [data-state="unread"],
+    [data-state="working"],
+    [data-state="needs"],
+    [data-state="failed"],
+    [data-state="limited"]
+  ) {
+    border: 0;
+    background:
+      var(--pv-noise),
+      linear-gradient(90deg, color-mix(in srgb, var(--pv-c) 80%, #000), var(--pv-c));
+    background-blend-mode: var(--pv-grain), normal;
+  }
+  &[data-state="working"] {
+    mask-image: repeating-linear-gradient(112deg, #000 0 5px, transparent 5px 7px);
+  }
+}
+
+/* ---------- what it is at ---------- */
+.pv-kind {
+  --pv-k: var(--pv-run);
+}
+.pv-kind[data-lane="write"] {
+  --pv-k: var(--pv-write);
+}
+.pv-kind[data-lane="read"] {
+  --pv-k: var(--pv-read);
+}
+.pv-kind[data-lane="think"] {
+  --pv-k: var(--pv-think);
+}
+.pv-kind[data-lane="state"] {
+  --pv-k: var(--pv-c);
+}
+.pv-glyph {
+  position: relative;
+  flex: none;
+  align-self: center;
+  width: 22px;
+  height: 22px;
+  color: var(--pv-k);
+
+  svg {
+    width: 22px;
+    height: 22px;
+    filter: drop-shadow(
+      0 0 calc(7px * var(--pv-glow)) color-mix(in srgb, var(--pv-k) 45%, transparent)
+    );
+  }
+}
+.pv-orb::before {
+  position: absolute;
+  inset: 2px;
+  border-radius: 50%;
+  background:
+    var(--pv-noise),
+    radial-gradient(
+      circle at 34% 28%,
+      color-mix(in srgb, var(--pv-k) 25%, #fff),
+      var(--pv-k) 46%,
+      color-mix(in srgb, var(--pv-k) 58%, #000) 100%
+    );
+  background-blend-mode: var(--pv-grain), normal;
+  box-shadow: 0 0 calc(18px * var(--pv-glow)) color-mix(in srgb, var(--pv-k) 60%, transparent);
+  content: "";
+}
+.pv-turn {
+  position: absolute;
+  inset: 0 84px 0 0;
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+}
+
+.pv-step-time {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  line-height: 32px;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+.pv-verb {
+  font-size: 22px;
+  font-weight: 600;
+  line-height: 32px;
+  letter-spacing: -0.02em;
+  white-space: nowrap;
+}
+.pv-object {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 32px;
+  letter-spacing: -0.005em;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pv-clock {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 500;
+  line-height: 30px;
+  letter-spacing: -0.02em;
+  color: var(--pv-t);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------- its steps, one block each, now at the right ---------- */
+.pv-lanes {
+  position: relative;
+  height: 92px;
+
+  > hr {
+    position: absolute;
+    right: 0;
+    left: 0;
+    height: 1px;
+    border: 0;
+    background: var(--pv-guide);
+  }
+}
+.pv-lane-name {
+  position: absolute;
+  left: 0;
+  padding-right: 8px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 12px;
+  color: var(--muted-foreground);
+  background: var(--popover);
+
+  &[data-here] {
+    color: var(--foreground);
+  }
+}
+.pv-view {
+  position: absolute;
+  inset: 0 11px 0 42px;
+  overflow: hidden;
+  mask-image: linear-gradient(90deg, transparent, #000 34px);
+}
+.pv-track {
+  position: absolute;
+  inset: 0 auto 0 0;
+}
+.pv-block {
+  position: absolute;
+  height: 15px;
+  border-radius: 5px;
+  background:
+    var(--pv-noise),
+    linear-gradient(
+      color-mix(in srgb, var(--pv-k) 86%, #fff),
+      var(--pv-k) 45%,
+      color-mix(in srgb, var(--pv-k) 86%, #000)
+    );
+  background-blend-mode: var(--pv-grain), normal;
+}
+.pv-link {
+  position: absolute;
+  width: 5px;
+  opacity: 0.42;
+}
+.pv-spoke {
+  position: absolute;
+  top: 1px;
+  width: 4px;
+  height: 12px;
+  border-radius: 2px;
+  background: var(--foreground);
+}
+.pv-track [data-before] {
+  opacity: 0.38;
+}
+.pv-now {
+  position: absolute;
+  top: 0;
+  right: 5px;
+  width: 12px;
+  height: 12px;
+  border: 3px solid var(--pv-k);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 5px color-mix(in srgb, var(--pv-k) 26%, transparent),
+    0 0 calc(22px * var(--pv-glow)) 3px color-mix(in srgb, var(--pv-k) 65%, transparent);
+}
+
+/* ---------- what it said ---------- */
+.pv-said {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(#000 calc(100% - 26px), transparent);
+
+  p {
+    text-wrap: pretty;
+  }
+  code {
+    font-family: var(--font-mono);
+    font-size: 0.86em;
+    font-weight: 500;
+    color: var(--foreground);
+  }
+}
+.pv-said-first {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 21px;
+  letter-spacing: -0.006em;
+}
+.pv-said-rest {
+  margin-top: 3px;
+  color: var(--muted-foreground);
+
+  strong {
+    font-weight: 500;
+    color: var(--foreground);
+  }
+}
+
+/* ---------- a project's last hours ---------- */
+.pv-project {
+  --pv-p: oklch(0.62 calc(0.18 * var(--project-chroma)) var(--project-hue));
+  --pv-p1: oklch(0.64 calc(0.16 * var(--project-chroma)) calc(var(--project-hue) + 8));
+  /* Past work still stands out from white, 3 to 1 in every colour. */
+  --pv-p2: oklch(0.66 calc(0.09 * var(--project-chroma)) var(--project-hue));
+  --pv-p3: oklch(0.58 calc(0.2 * var(--project-chroma)) calc(var(--project-hue) - 6));
+
+  @variant dark {
+    --pv-p: oklch(0.74 calc(0.165 * var(--project-chroma)) var(--project-hue));
+    --pv-p1: oklch(0.5 calc(0.17 * var(--project-chroma)) calc(var(--project-hue) + 8));
+    --pv-p2: oklch(0.44 calc(0.1 * var(--project-chroma)) var(--project-hue));
+    --pv-p3: oklch(0.88 calc(0.1 * var(--project-chroma)) calc(var(--project-hue) - 10));
+  }
+}
+/* Rose stands next to the red of an error; a little on, it reads as the project's own. */
+.pv-project[data-project-art="rose"] {
+  --project-hue: 2;
+}
+.pv-number {
+  font-size: 34px;
+  font-weight: 600;
+  line-height: 40px;
+  letter-spacing: -0.03em;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+}
+/* The rows and the hours over them share these places. */
+.pv-overview {
+  container: pv-overview / inline-size;
+}
+.pv-row,
+.pv-hours {
+  --pv-who: clamp(150px, 31cqi, 266px);
+  --pv-zone: clamp(60px, 14cqi, 112px);
+  --pv-text: 16px;
+}
+.pv-row {
+  position: relative;
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+  width: 100%;
+  height: 68px;
+  padding: 6px 12px 0;
+  border-radius: var(--control-radius);
+  text-align: left;
+  cursor: pointer;
+  outline: none;
+
+  &:hover,
+  &[data-popup-open] {
+    background: var(--accent);
+  }
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+}
+.pv-hours {
+  position: relative;
+  height: 24px;
+  flex: none;
+  margin: 0 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+
+  span {
+    position: absolute;
+    top: 6px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+  }
+  .pv-hours-now {
+    right: 0;
+    font-family: var(--font-sans);
+    font-weight: 600;
+    color: var(--foreground);
+    transform: translateX(50%);
+  }
+  .pv-hours-goal {
+    left: calc(100% + 7px + var(--pv-zone));
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    font-family: var(--font-sans);
+    font-weight: 500;
+  }
+}
+.pv-who {
+  flex: none;
+  width: var(--pv-who);
+  min-width: 0;
+}
+.pv-runs {
+  position: absolute;
+  top: 0;
+  right: calc(var(--pv-zone) + 50px);
+  bottom: 0;
+  left: calc(var(--pv-who) + 72px);
+}
+.pv-row > .pv-runs::before {
+  position: absolute;
+  top: 34px;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: var(--pv-guide);
+  content: "";
+}
+.pv-hour {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dashed var(--pv-guide);
+
+  &[data-now] {
+    right: 0;
+    border-left: 1.5px solid var(--foreground);
+    opacity: 0.9;
+  }
+}
+/* A line of no height; what stands on it is placed around its middle. */
+.pv-lane {
+  position: absolute;
+  right: 0;
+  left: 0;
+  height: 0;
+  transition: opacity 0.15s;
+}
+.pv-runs[data-pointed] .pv-lane:not([data-pointed]) {
+  opacity: 0.28;
+}
+/* Closer together, an hour beside now would run into it, and only the first count is named. */
+@container pv-overview (max-width: 639px) {
+  .pv-later {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .pv-hours [data-near] {
+    display: none;
+  }
+}
+/* No room for a picture: names and counts alone, as wide as they need. */
+@container pv-overview (max-width: 479px) {
+  .pv-row > .pv-runs,
+  .pv-hours {
+    display: none;
+  }
+  .pv-who {
+    flex: 1;
+  }
+}
+/* There the first session at work says in little how far it is. */
+.pv-row > .pv-mini {
+  height: 56px;
+}
+@container pv-overview (min-width: 480px) {
+  .pv-row > .pv-mini {
+    display: none;
+  }
+}
+
+/* ---------- a project's sessions over the same hours ---------- */
+.pv-sessions :is(.pv-row, .pv-hours) {
+  --pv-who: clamp(170px, 38cqi, 380px);
+  --pv-zone: clamp(60px, 14cqi, 132px);
+}
+/* As high as its title needs, whatever the session does. */
+.pv-session {
+  height: auto;
+  min-height: 72px;
+  padding-block: 7px;
+
+  &[aria-current="true"] {
+    background: var(--accent);
+  }
+  > .pv-runs::before {
+    top: 50%;
+  }
+}
+/* What it is at, where a project has its logo. */
+.pv-tile {
+  align-self: flex-start;
+  width: 32px;
+  height: 32px;
+  margin-top: 4px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--pv-k) 15%, transparent);
+
+  svg {
+    position: absolute;
+    inset: 7px;
+    width: 18px;
+    height: 18px;
+  }
+  &.pv-orb::before {
+    inset: 8px;
+  }
+}
+/* One colour for everything at work, so that green is always a new answer; the sign says the kind. */
+.pv-session[data-state="working"] .pv-tile {
+  --pv-k: var(--pv-working);
+}
+.pv-session:is([data-state="done"], [data-state="stopped"], [data-state="idle"]) .pv-tile {
+  --pv-k: var(--pv-faint);
+}
+.pv-at {
+  display: flex;
+  gap: 10px;
+  height: 18px;
+  margin-top: 1px;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted-foreground);
+}
+.pv-at-now {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+  white-space: nowrap;
+
+  b {
+    font-weight: 600;
+    color: var(--foreground);
+  }
+}
+.pv-session:is(
+    [data-state="needs"],
+    [data-state="failed"],
+    [data-state="limited"],
+    [data-state="unread"]
+  )
+  .pv-at-now
+  b {
+  color: var(--pv-t);
+}
+.pv-session:is([data-state="done"], [data-state="stopped"], [data-state="idle"]) .pv-at-now b {
+  font-weight: 500;
+  color: inherit;
+}
+.pv-at-time {
+  flex: none;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.pv-towards {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 17px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted-foreground);
+
+  svg {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    color: var(--pv-p);
+  }
+}
+/* Under the way that is left, from now on. */
+.pv-progress {
+  position: absolute;
+  top: calc(50% + 10px);
+  right: 12px;
+  left: calc(100% - var(--pv-zone) - 41px);
+  display: flex;
+  gap: 7px;
+  align-items: center;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+
+  b {
+    overflow: hidden;
+    font-weight: 600;
+    color: var(--foreground);
+    text-overflow: ellipsis;
+  }
+  span {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+  }
+  svg {
+    flex: none;
+    width: 12px;
+    height: 12px;
+  }
+  &[data-reached] {
+    color: color-mix(in srgb, var(--pv-done), #000 var(--pv-ink));
+  }
+}
+/* No room for a picture: the end of a row stays free for its key and its button, and how far it is
+   stands beside the goal. */
+@container pv-overview (max-width: 479px) {
+  .pv-progress {
+    display: none;
+  }
+  .pv-session {
+    padding-right: 3rem;
+
+    /* Only the first line gives way to the key and the button. */
+    :is(.pv-at, .pv-towards) {
+      margin-right: calc(12px - 3rem);
+    }
+    &:has(> .pv-mini) .pv-towards {
+      padding-right: 5.5rem;
+    }
+    > .pv-mini {
+      position: absolute;
+      right: 12px;
+      bottom: 7px;
+      height: 17px;
+    }
+  }
+}
+
+.pv-run {
+  position: absolute;
+  border-radius: 4px;
+  background: var(--pv-noise), var(--pv-p2);
+  background-blend-mode: var(--pv-grain), normal;
+
+  &[data-now] {
+    border-radius: 5px 0 0 5px;
+    background:
+      var(--pv-noise), linear-gradient(90deg, var(--pv-p1), var(--pv-p) 70%, var(--pv-p3));
+    background-blend-mode: var(--pv-grain), normal;
+    box-shadow: 0 0 calc(16px * var(--pv-glow)) -2px
+      color-mix(in oklch, var(--pv-p) 50%, transparent);
+  }
+}
+.pv-head {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: var(--pv-s);
+  height: var(--pv-s);
+  margin: calc(var(--pv-s) / -2) calc(var(--pv-s) / -2) 0 0;
+  border: 2.5px solid var(--pv-p);
+  border-radius: 50%;
+  background: #fff;
+  box-shadow:
+    0 0 0 calc(var(--pv-s) * 0.32) color-mix(in oklch, var(--pv-p) 30%, transparent),
+    0 0 calc(var(--pv-s) * 1.5 * var(--pv-glow)) 1px
+      color-mix(in oklch, var(--pv-p) 60%, transparent);
+}
+.pv-tip {
+  position: absolute;
+  top: 0;
+  width: 9px;
+  height: 9px;
+  margin: -4.5px 0 0 -4.5px;
+  border-radius: 50%;
+  background: var(--pv-c);
+  box-shadow:
+    0 0 0 2px var(--background),
+    0 0 calc(12px * var(--pv-glow)) 1px color-mix(in srgb, var(--pv-c) 60%, transparent);
+
+  &[data-hollow] {
+    border: 1.5px solid var(--pv-c);
+    background: var(--background);
+    box-shadow: 0 0 0 2px var(--background);
+  }
+}
+/* What waits for the user is the loudest thing in the picture. */
+.pv-lane[data-state="needs"] .pv-tip {
+  width: 13px;
+  height: 13px;
+  margin: -6.5px 0 0 -6.5px;
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--pv-c) 34%, transparent),
+    0 0 calc(26px * var(--pv-glow)) 5px color-mix(in srgb, var(--pv-c) 62%, transparent);
+}
+.pv-tail {
+  position: absolute;
+  top: -0.5px;
+  right: 5px;
+  border-top: 1.5px dashed color-mix(in srgb, var(--pv-c) 55%, transparent);
+}
+.pv-left {
+  position: absolute;
+  top: 0;
+  left: 100%;
+  height: 0;
+  margin-left: 7px;
+  border-top: 2px dotted color-mix(in oklch, var(--pv-p) 62%, transparent);
+  transition: width 0.9s var(--pv-ease);
+
+  b {
+    position: absolute;
+    top: -4.5px;
+    width: 7px;
+    height: 7px;
+    margin-left: -3.5px;
+    border: 1.5px solid var(--pv-p);
+    border-radius: 50%;
+    background: var(--background);
+  }
+  svg {
+    position: absolute;
+    top: -11px;
+    right: -10px;
+    width: 14px;
+    height: 14px;
+    color: var(--pv-p);
+  }
+}
+
+/* ---------- the computers ---------- */
+.pv-hosts {
+  display: flex;
+  flex: none;
+  gap: clamp(14px, 4.6cqi, 44px);
+  padding: 6px 20px 24px;
+}
+.pv-host {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.pv-host-name {
+  width: 74px;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 21px;
+
+  small {
+    display: block;
+    font-size: 12px;
+    font-weight: 400;
+    line-height: 17px;
+    color: var(--muted-foreground);
+  }
+}
+.pv-ring {
+  /* The colour, its ground, its two ends and what is not in use. */
+  --pv-r: #e2532f;
+  --pv-r0: #fdf3f1;
+  --pv-r1: #ee2f62;
+  --pv-r2: #f39a2c;
+  --pv-r3: #f6dcd9;
+
+  position: relative;
+  width: 96px;
+  height: 96px;
+
+  @variant dark {
+    --pv-r: #ff7d5c;
+    --pv-r0: #1a0f11;
+    --pv-r1: #ff3f70;
+    --pv-r2: #ffb45c;
+    --pv-r3: #452329;
+  }
+  &[data-kind="memory"] {
+    --pv-r: #0b9a7b;
+    --pv-r0: #f0faf7;
+    --pv-r1: #12a9ad;
+    --pv-r2: #2bc48a;
+    --pv-r3: #d3efe7;
+
+    @variant dark {
+      --pv-r: #3fdcb4;
+      --pv-r0: #08201c;
+      --pv-r1: #2ed3d3;
+      --pv-r2: #5df0a0;
+      --pv-r3: #11352f;
+    }
+  }
+  svg {
+    width: 100%;
+    height: 100%;
+  }
+  p {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 14px;
+    letter-spacing: 0.02em;
+    color: color-mix(in srgb, var(--pv-r), #000 var(--pv-ink));
+  }
+  b {
+    font-size: 25px;
+    font-weight: 600;
+    line-height: 27px;
+    letter-spacing: -0.035em;
+    color: var(--foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  i {
+    margin-left: 1px;
+    font-size: 12px;
+    font-style: normal;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: color-mix(in srgb, var(--pv-r), #000 var(--pv-ink));
+  }
+}
+.pv-ring-arc {
+  transition: stroke-dasharray 0.6s var(--pv-ease);
+}
+@container pv-overview (max-width: 799px) {
+  .pv-host {
+    gap: 9px;
+  }
+  .pv-host-name {
+    width: 62px;
+    font-size: 14px;
+  }
+  .pv-ring {
+    width: 84px;
+    height: 84px;
+
+    b {
+      font-size: 21px;
+    }
+  }
+}
+@container pv-overview (max-width: 599px) {
+  .pv-hosts {
+    display: none;
+  }
+}
+
+/* ---------- the window's own settings ---------- */
+.pv-notice {
+  display: flex;
+  flex: none;
+  gap: 10px;
+  align-items: center;
+  margin: 0 8px 8px;
+  padding: 10px 12px;
+  border-radius: var(--control-radius);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: start;
+  color: var(--warning-foreground);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  cursor: pointer;
+  outline: none;
+
+  &:hover {
+    background: color-mix(in srgb, var(--warning) 22%, transparent);
+  }
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+}
+.pv-section {
+  h3 {
+    padding: 14px 12px 4px;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 16px;
+    color: var(--muted-foreground);
+  }
+}
+/* As high as a project's row among all projects, with the logo and the name at the same place. */
+.pv-setting {
+  position: relative;
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  width: 100%;
+  height: 68px;
+  padding: 0 12px;
+  border-radius: var(--control-radius);
+}
+.pv-setting-add {
+  height: 52px;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  outline: none;
+
+  &:hover {
+    color: var(--foreground);
+    background: var(--accent);
+  }
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+  }
+}
+.pv-setting-held {
+  z-index: 1;
+  background: var(--popover);
+  box-shadow:
+    0 0 0 1px var(--border),
+    0 12px 28px -14px rgb(0 0 0 / 60%);
+}
+.pv-setting-sign {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+}
+.pv-setting-logo {
+  border-radius: 8px;
+  cursor: pointer;
+  outline: none;
+
+  &:is(:hover, [data-popup-open]) {
+    box-shadow:
+      0 0 0 3px var(--background),
+      0 0 0 5px var(--border);
+  }
+  &:focus-visible {
+    box-shadow:
+      0 0 0 3px var(--background),
+      0 0 0 5px var(--ring);
+  }
+}
+.pv-name {
+  display: block;
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 16px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  background: transparent;
+  outline: none;
+
+  &:hover {
+    background: var(--accent);
+  }
+  &:focus {
+    background: var(--popover);
+    box-shadow: 0 0 0 2px var(--ring);
+  }
+}
+.pv-setting-note {
+  display: block;
+  overflow: hidden;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted-foreground);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pv-grip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-right: -6px;
+  border-radius: 6px;
+  color: var(--muted-foreground);
+  cursor: grab;
+  outline: none;
+  opacity: 0.55;
+  touch-action: none;
+
+  &:hover {
+    background: var(--accent);
+    opacity: 1;
+  }
+  &:active {
+    cursor: grabbing;
+  }
+  &:focus-visible {
+    box-shadow: inset 0 0 0 2px var(--ring);
+    opacity: 1;
+  }
+}
+/* The blueprint of a header, drawn small and without its pictures. */
+.pv-art {
+  --pv-line: color-mix(in oklch, var(--stage-art-line) 20%, transparent);
+
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 52px;
+  height: 34px;
+  border-radius: 7px;
+  color: #fff;
+  background:
+    linear-gradient(var(--pv-line) 1px, transparent 1px) 0 -1px / 11px 11px,
+    linear-gradient(90deg, var(--pv-line) 1px, transparent 1px) -1px 0 / 11px 11px,
+    linear-gradient(
+      105deg,
+      var(--stage-art-bottom),
+      var(--stage-art-mid) 55%,
+      var(--stage-art-top)
+    );
+  cursor: pointer;
+  outline: none;
+
+  &:hover,
+  &[aria-pressed="true"],
+  &[data-popup-open] {
+    box-shadow:
+      0 0 0 2px var(--popover),
+      0 0 0 4px color-mix(in oklch, var(--stage-art-mid) 70%, var(--foreground));
+  }
+  &:focus-visible {
+    box-shadow:
+      0 0 0 2px var(--popover),
+      0 0 0 4px var(--ring);
+  }
+}
+.pv-art-strip {
+  justify-content: flex-start;
+  width: clamp(96px, 34cqi, 300px);
+  height: 40px;
+  padding: 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+
+  &:hover,
+  &[data-popup-open] {
+    box-shadow:
+      0 0 0 2px var(--background),
+      0 0 0 4px color-mix(in oklch, var(--stage-art-mid) 70%, var(--foreground));
+  }
+}
+.pv-colors {
+  display: grid;
+  grid-template-columns: repeat(6, 52px);
+  gap: 10px;
+  padding: 6px 2px;
+}
+
+/* ---------- what every account has left ---------- */
+.pv-pool {
+  /* From dark to bright, the empty glass and the back of the wave, out of the provider's colour. */
+  --pv-t0: color-mix(in oklch, var(--pv-tint) 14%, #fff);
+  --pv-t1: color-mix(in oklch, var(--pv-tint) 82%, #000);
+  --pv-t2: var(--pv-tint);
+  --pv-t3: color-mix(in oklch, var(--pv-tint) 72%, #fff);
+  --pv-tw: color-mix(in oklch, var(--pv-tint) 38%, #fff);
+
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  @variant dark {
+    --pv-t0: color-mix(in oklch, var(--pv-tint) 12%, #000);
+    --pv-t1: color-mix(in oklch, var(--pv-tint) 34%, #000);
+    --pv-t2: color-mix(in oklch, var(--pv-tint) 76%, #000);
+    --pv-t3: color-mix(in oklch, var(--pv-tint) 72%, #fff);
+    --pv-tw: color-mix(in oklch, var(--pv-tint) 62%, #000);
+  }
+}
+.pv-pool[data-driver="claudeAgent"] {
+  --pv-t0: #f8e9e3;
+  --pv-t1: #a43f1b;
+  --pv-t2: #cd5c33;
+  --pv-t3: #f08a5e;
+  --pv-tw: #efc3b1;
+
+  @variant dark {
+    --pv-t0: #1b0f0a;
+    --pv-t1: #48190a;
+    --pv-t2: #a9421d;
+    --pv-t3: #ff9560;
+    --pv-tw: #8d3817;
+  }
+}
+.pv-pool[data-driver="codex"] {
+  --pv-t0: #ebebef;
+  --pv-t1: #4a4b52;
+  --pv-t2: #80828c;
+  --pv-t3: #a9abb5;
+  --pv-tw: #cfd0d7;
+
+  @variant dark {
+    --pv-t0: #151618;
+    --pv-t1: #2a2b30;
+    --pv-t2: #6b6d76;
+    --pv-t3: #e6e7ec;
+    --pv-tw: #56585f;
+  }
+}
+.pv-pool[data-driver="antigravity"] {
+  --pv-t0: #e0ecff;
+  --pv-t1: #2450c9;
+  --pv-t2: #4b8cfb;
+  --pv-t3: #7cbcff;
+  --pv-tw: #b9d6ff;
+
+  @variant dark {
+    --pv-t0: #0a1428;
+    --pv-t1: #12286f;
+    --pv-t2: #2a63da;
+    --pv-t3: #86d3ff;
+    --pv-tw: #2450b4;
+  }
+}
+.pv-pool-head {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  height: 28px;
+  font-size: 13px;
+  line-height: 28px;
+  color: var(--sidebar-muted-foreground);
+
+  b {
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.03em;
+    color: var(--sidebar-foreground);
+    font-variant-numeric: tabular-nums;
+  }
+  i {
+    font-size: 13px;
+    font-style: normal;
+    font-weight: 500;
+    letter-spacing: 0;
+    color: var(--sidebar-muted-foreground);
+  }
+  em {
+    min-width: 0;
+    margin-inline-start: auto;
+    overflow: hidden;
+    font-size: 12px;
+    font-style: normal;
+    font-weight: 500;
+    color: color-mix(in oklch, var(--pv-t1) 80%, var(--foreground));
+    text-overflow: ellipsis;
+    white-space: nowrap;
+
+    @variant dark {
+      color: var(--pv-t3);
+    }
+  }
+}
+.pv-tube {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--pv-t0);
+
+  &::after {
+    position: absolute;
+    inset: 0;
+    border-radius: 12px;
+    box-shadow: inset 0 0 0 1px rgb(24 24 27 / 0.08);
+    pointer-events: none;
+    content: "";
+  }
+  @variant dark {
+    &::after {
+      box-shadow:
+        inset 0 0 0 1px rgb(255 255 255 / 0.1),
+        inset 0 1px 1px rgb(255 255 255 / 0.12);
+    }
+  }
+}
+.pv-fluid {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background:
+    var(--pv-noise),
+    linear-gradient(90deg, var(--pv-t1), var(--pv-t2) max(40%, 100% - 64px), var(--pv-t3));
+  background-blend-mode: var(--pv-grain), normal;
+
+  &[data-full] {
+    background: var(--pv-noise), linear-gradient(90deg, var(--pv-t1), var(--pv-t2));
+    background-blend-mode: var(--pv-grain), normal;
+  }
+  &:not([data-full]) {
+    margin-right: 9px;
+  }
+  svg {
+    position: absolute;
+    top: 0;
+    left: calc(100% - 9px);
+    width: 20px;
+    height: 24px;
+    overflow: visible;
+  }
+}
+.pv-scale {
+  position: absolute;
+  inset: auto 0 0;
+  height: 7px;
+  opacity: 0.55;
+  background:
+    repeating-linear-gradient(
+        90deg,
+        transparent 0 calc(20% - 1.5px),
+        rgb(24 24 27 / 0.42) calc(20% - 1.5px) 20%
+      )
+      0 0 / 100% 7px no-repeat,
+    repeating-linear-gradient(
+        90deg,
+        transparent 0 calc(5% - 1px),
+        rgb(24 24 27 / 0.28) calc(5% - 1px) 5%
+      )
+      0 3px / 100% 4px no-repeat;
+
+  @variant dark {
+    opacity: 1;
+    filter: invert(1);
+  }
+}
+.pv-pace {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  margin-left: -1px;
+  background: linear-gradient(
+    var(--foreground) 5px,
+    transparent 5px calc(100% - 5px),
+    var(--foreground) calc(100% - 5px)
+  );
+}
+.pv-tube-text {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 23px;
+  color: var(--foreground);
+  white-space: nowrap;
+
+  b {
+    flex: none;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+  }
+  &[data-wet] {
+    color: #fff;
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  }
+}
+
+/* ---------- what moves ---------- */
+@keyframes pv-ring {
+  from {
+    opacity: 0.7;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(2.5);
+  }
+}
+@keyframes pv-breathe {
+  50% {
+    transform: scale(0.86);
+  }
+}
+@keyframes pv-turn {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+@keyframes pv-appear {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes pv-word {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  /* Only on the card under the pointer, which is gone once the pointer is. */
+  .pv-live :is(.pv-path-here, .pv-now)::after {
+    position: absolute;
+    inset: -3px;
+    border: 2px solid currentcolor;
+    border-radius: 50%;
+    animation: pv-ring 2.2s ease-out infinite;
+    content: "";
+  }
+  .pv-live .pv-path-here {
+    color: var(--pv-c);
+  }
+  .pv-live .pv-now {
+    color: var(--pv-k);
+    transition:
+      transform 0.26s var(--pv-ease),
+      border-color 0.26s;
+  }
+  .pv-live .pv-orb {
+    animation: pv-breathe 2.6s ease-in-out infinite;
+  }
+  .pv-live .pv-track {
+    transition: transform 1s linear;
+  }
+  .pv-turn {
+    animation: pv-turn 0.24s var(--pv-ease);
+  }
+  .pv-at-now {
+    animation: pv-appear 0.16s ease-out;
+  }
+  .pv-word {
+    display: inline-block;
+    white-space: pre;
+    animation: pv-word 0.34s var(--pv-ease) both;
+  }
+  /* Once a minute, as the picture moves on, everyone at work beats once. */
+  .pv-beat::after {
+    position: absolute;
+    inset: -2.5px;
+    border: 2px solid var(--pv-p);
+    border-radius: 50%;
+    opacity: 0;
+    animation: pv-ring 1.6s ease-out 0.4s 1;
+    content: "";
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.pv, .pv-hosts)
+    :is(.pv-path-done, .pv-path-here, .pv-path-stop, .pv-left, .pv-lane, .pv-ring-arc) {
+    transition: none;
+  }
+}
