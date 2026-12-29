@@ -18,6 +18,7 @@ import { useTurnItemDetail } from "../../state/queries";
 import { useEnvironmentQuery } from "../../state/query";
 import { TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR } from "../chat/composerFocusRedirect";
 import { shouldRefocusComposerOnWindowFocus } from "../ChatView.logic";
+import { isBesideInUse } from "./besideUse";
 import { movedToThread, movesToThread } from "./projectView.logic";
 import { useProjectViewStore } from "./projectViewStore";
 import { useOpenThread } from "./useProjectView";
@@ -40,10 +41,15 @@ function isUserBusyBeside(): boolean {
 const startedAt = (item: OrchestrationV2TurnItem): number =>
   DateTime.toEpochMillis(item.startedAt ?? item.updatedAt);
 
+/** Written by the user, not by another thread or a schedule. */
+const isRequest = (item: OrchestrationV2TurnItem): boolean =>
+  item.type === "user_message" && item.createdBy === "user" && item.scheduledTaskId === undefined;
+
 /**
  * Opens beside the main thread the one it went on to last, by its words or by what it did there, so
  * the user follows it from one thing to the next. Each move is followed once; its link stays for
- * later. No model decides here: the thread's own messages and calls do.
+ * later. What the user is at on the right stays, until the main thread is written to again. No model
+ * decides here: the thread's own messages and calls do.
  */
 export function MainPointer({
   threadRef,
@@ -58,9 +64,8 @@ export function MainPointer({
   const composer = useComposerHandleContext();
   const isCoarsePointer = useMediaQuery({ pointer: "coarse" });
   const followedAt = useProjectViewStore((state) => state.followedAt);
-  const move = useTimelineVisibleTurnItems(threadRef).findLast(
-    ({ item }) => startedAt(item) > followedAt && movesToThread(item),
-  );
+  const items = useTimelineVisibleTurnItems(threadRef);
+  const move = items.findLast(({ item }) => startedAt(item) > followedAt && movesToThread(item));
   const movedAt = move === undefined ? 0 : startedAt(move.item);
   // A call comes without its result, which names the thread it started.
   const call = useTurnItemDetail(
@@ -94,6 +99,8 @@ export function MainPointer({
     if (targetKey === useProjectViewStore.getState().mainKey) return;
     useProjectViewStore.setState({ followedAt: movedAt });
     if (!beside || isUserBusyBeside()) return;
+    const request = items.findLast(({ item }) => isRequest(item));
+    if (isBesideInUse(request === undefined ? 0 : startedAt(request.item))) return;
     if (document.querySelector(TYPE_TO_FOCUS_FLOATING_LAYER_SELECTOR) !== null) return;
     const active = document.activeElement;
     // Once open it no longer counts as waiting, so one taken away unread would be forgotten.

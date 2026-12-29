@@ -9,7 +9,7 @@
 
 - **Left:** your projects, each with what needs you, what is working and what has a new answer. Under them, how much is left of your Claude and Codex plans.
 - **Middle:** Main, the one session you talk to. It looks into the others, tells you what waits for you and passes your words on.
-- **Right:** the last three hours of every project. Open one and each session shows what it is doing this minute and how far it is.
+- **Right:** the last three hours of every project. Open one and each session shows what it is doing this minute and how far it is. What Main works on opens there by itself, but not over a session you used in the last minute.
 
 ## Get it
 
@@ -33,7 +33,7 @@ as instructions. Change nothing in T3 Code itself.
    Then run
    ssh-keygen -Y verify -f signers -I mainframe -n window-release -s latest.json.sig < latest.json
    Unless it answers `Good`, delete the folder, tell me and stop.
-4. `latest.json` holds `build`, `t3`, `file` and `sha256`. Stop if `build` is lower than 1.0, or
+4. `latest.json` holds `build`, `t3`, `file` and `sha256`. Stop if `build` is lower than 1.1, or
    if `file` is anything but a plain name of letters, digits, dots and hyphens that ends in
    `.zip`. If `t3` is not my version from step 1, tell me both and ask me before you go on. An
    older T3 Code should be updated first, in its Settings, About.

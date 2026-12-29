@@ -10,6 +10,7 @@ import { useThreadPopout } from "../../threadPopoutStore";
 import type { ThreadRouteTarget } from "../../threadRoutes";
 import { ChatHeaderLeadingContext, PanelLeadingContext } from "../chat/chatLayoutContext";
 import { ThreadRouteView } from "../ThreadRouteView";
+import { besideUseProps, useNoticeOpening } from "./besideUse";
 import { MainPane } from "./MainPane";
 import { MainStart } from "./MainStart";
 import { BackToProject, BackToSessions, ProjectPane } from "./ProjectPane";
@@ -91,6 +92,7 @@ export function WorkspaceSplit({
   }, [projectShown]);
   const [panelPlace, setPanelPlace] = useState<HTMLElement | null>(null);
   const panelShown = useMainPanelShown(beside ? leftKey : null, target);
+  useNoticeOpening(target?.kind === "draft" ? target.draftId : target && routeKey, panelShown);
   const narrow =
     beside && rowWidth !== null && rowWidth - mainWidthOf(share, rowWidth) < MIN_WITH_PANEL;
 
@@ -128,6 +130,7 @@ export function WorkspaceSplit({
       ) : null}
       {/* Beside the main thread, a header here starts clear of the window's own buttons. */}
       <div
+        {...besideUseProps}
         data-workspace-half="project"
         className={cn(
           "flex min-w-0 flex-1",
