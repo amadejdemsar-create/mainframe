@@ -84,6 +84,6 @@ The palette at the top right opens **Your window**: names, logos, colours and th
 
 [`source`](source) holds every change to the source code of T3 Code 0.1.18 and says how to build the window from it yourself. The builds are under [Releases](../../releases).
 
-Something wrong, or an idea? [Open an issue](../../issues) or send a pull request.
+Something wrong, or an idea? [Open an issue](../../issues).
 
 MIT, like T3 Code itself: [LICENSE](LICENSE), [NOTICE](NOTICE).
