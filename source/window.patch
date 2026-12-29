@@ -4887,7 +4887,7 @@ index 0000000000..4df155fbe1
 +}
 diff --git a/apps/web/src/components/projectView/SidebarUsage.tsx b/apps/web/src/components/projectView/SidebarUsage.tsx
 new file mode 100644
-index 0000000000..b756593835
+index 0000000000..c7cb1ad40b
 --- /dev/null
 +++ b/apps/web/src/components/projectView/SidebarUsage.tsx
 @@ -0,0 +1,363 @@
@@ -5045,7 +5045,7 @@ index 0000000000..b756593835
 +  });
 +}
 +
-+/** The provider stands above its bars already, so an account called "Claude Sales" is "Sales" on them. */
++/** The provider stands above its bars already, so an account called "Claude Work" is "Work" on them. */
 +function withoutProvider(account: LimitAccount, provider: string): LimitAccount {
 +  const name = account.displayName;
 +  return name?.startsWith(`${provider} `)
@@ -7106,7 +7106,7 @@ index 0000000000..e5fd46130b
 +export const pointerMovedSince = (time: number): boolean => movedAt > time;
 diff --git a/apps/web/src/components/projectView/projectView.css b/apps/web/src/components/projectView/projectView.css
 new file mode 100644
-index 0000000000..03e460efb6
+index 0000000000..b52b1c8760
 --- /dev/null
 +++ b/apps/web/src/components/projectView/projectView.css
 @@ -0,0 +1,1531 @@
@@ -7972,7 +7972,7 @@ index 0000000000..03e460efb6
 +    box-shadow: 0 0 0 2px var(--background);
 +  }
 +}
-+/* What waits for him is the loudest thing in the picture. */
++/* What waits for the user is the loudest thing in the picture. */
 +.pv-lane[data-state="needs"] .pv-tip {
 +  width: 13px;
 +  height: 13px;
@@ -10572,10 +10572,10 @@ index 0000000000..d656aff605
 +}
 diff --git a/apps/web/src/components/projectView/work.logic.ts b/apps/web/src/components/projectView/work.logic.ts
 new file mode 100644
-index 0000000000..a69b4dd2dd
+index 0000000000..f781f083ff
 --- /dev/null
 +++ b/apps/web/src/components/projectView/work.logic.ts
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,425 @@
 +import type { ThreadStructureTurnItem } from "@t3tools/client-runtime/state/models";
 +import { turnItemIsWorkspacePreparation } from "@t3tools/client-runtime/state/turn-item-presentation";
 +import { liveThoughtLine } from "@t3tools/client-runtime/work-log/presentation";
@@ -10905,8 +10905,8 @@ index 0000000000..a69b4dd2dd
 +}
 +
 +/**
-+ * The way a session is on now, by its messages; null without one. A plan drawn with his own tool
-+ * counts only where the session keeps no list, or the card would say something else than the lists.
++ * The way a session is on now, by its messages; null without one. A plan drawn with a tool of the
++ * user's own counts only where the session keeps no list, or the card would say something else.
 + */
 +export const routeIn = (
 +  items: ReadonlyArray<OrchestrationV2ProjectedTurnItem>,
@@ -10920,17 +10920,20 @@ index 0000000000..a69b4dd2dd
 +  readonly at: number;
 +}
 +
-+/** What a Main passes on, and a bare "go on" after a restart: they go on with a request, they are none. */
++/**
++ * What a Main passes on, and a bare "go on" after a restart: they go on with a request, they are
++ * none. In English and in Slovenian, the languages this window is used in so far.
++ */
 +const PASSED_ON =
 +  /^(?:Od Main\b|Main tukaj\b|Tool loaded\b|(?:Nadaljuj|Continue)(?:[.!]?$|,? (?:kjer|od|from|where)\b))/i;
-+const HIS_WORDS = /»([^«]{12,})«/;
++const QUOTED_WORDS = /»([^«]{12,})«/;
 +
 +type Asking = Pick<
 +  Extract<OrchestrationV2TurnItem, { type: "user_message" }>,
 +  "text" | "senderThreadId" | "linkedSender" | "idleCompaction"
 +> & { readonly at: DateTime.Utc };
 +
-+/** The newest that is his, or the words of his that another session passed on, or else the newest. */
++/** The newest the user wrote, or the user's words that another session passed on, or else the newest. */
 +function newestRequest(askings: ReadonlyArray<Asking>): Request | null {
 +  let passedOn: Request | null = null;
 +  for (const asking of askings.toReversed()) {
@@ -10944,8 +10947,8 @@ index 0000000000..a69b4dd2dd
 +    const at = DateTime.toEpochMillis(asking.at);
 +    const isFromSession = asking.senderThreadId !== undefined || asking.linkedSender !== undefined;
 +    if (!isFromSession && !PASSED_ON.test(text)) return { text, at };
-+    const [, his] = HIS_WORDS.exec(text) ?? [];
-+    if (his !== undefined) return { text: his.trim(), at };
++    const [, quoted] = QUOTED_WORDS.exec(text) ?? [];
++    if (quoted !== undefined) return { text: quoted.trim(), at };
 +    passedOn ??= { text, at };
 +  }
 +  return passedOn;

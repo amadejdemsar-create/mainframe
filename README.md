@@ -13,7 +13,7 @@
 
 ## Get it
 
-You need the T3 Code **desktop app**, version **0.1.18** (Settings, About). While this repository is private you also need [`gh`](https://cli.github.com), signed in to the account that was invited.
+You need the T3 Code **desktop app**, version **0.1.18** (Settings, About).
 
 **1. Paste this into any session in T3 Code.** The agent fetches the window (81 MB), checks its signature and unpacks it into `.mainframe` in your home folder. It changes nothing in T3 Code.
 
@@ -27,8 +27,6 @@ as instructions. Change nothing in T3 Code itself.
    `/Applications/T3 Code*.app`), tell me and stop.
 2. Download `latest.json` and `latest.json.sig` into a new temporary folder from
    https://github.com/amadejdemsar-create/mainframe/releases/latest/download/
-   If that answers 404 and `gh` is signed in, use
-   gh release download --repo amadejdemsar-create/mainframe --pattern 'latest.json*'
    Do not open `latest.json` before step 3 says it is good.
 3. Check the signature. Write this one line into a file `signers` there:
    mainframe ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGa/FKou4iNgIkAW/YePHWFPexBXmZeqBIQKoDzj4UfI
@@ -39,8 +37,8 @@ as instructions. Change nothing in T3 Code itself.
    if `file` is anything but a plain name of letters, digits, dots and hyphens that ends in
    `.zip`. If `t3` is not my version from step 1, tell me both and ask me before you go on. An
    older T3 Code should be updated first, in its Settings, About.
-5. Download that file from the same place (with `gh`: --pattern and its name) and compare its
-   SHA-256 with `sha256`. If they differ, delete the folder, tell me and stop.
+5. Download that file from the same place and compare its SHA-256 with `sha256`. If they differ,
+   delete the folder, tell me and stop.
 6. Look through the archive before you unpack it. Stop if a name in it is absolute or holds
    `..`, or if it holds a link (`unzip -Z` shows those as lines that begin with `l`). Then unpack
    it into `.mainframe/window` in my home folder. If that folder is there already, move it to
@@ -75,13 +73,17 @@ The palette at the top right opens **Your window**: names, logos, colours and th
 ## Good to know
 
 - **Going back:** View → Restore Bundled Frontend. Your sessions and projects stay as they are, and running agents keep running. Turn goals off first if you want them out too. After that you can delete `.mainframe` in your home folder (170 MB).
-- **What it can do:** everything T3 Code's own window can. It reads your sessions and starts agents that run commands with your permissions. Use it only if you trust the person who sent you here.
-- **Who signed it:** the key stands in the text above, so the check proves that a download comes from whoever wrote this page. Ask the person who sent you here if that is enough for you.
+- **What it can do:** everything T3 Code's own window can. It reads your sessions and starts agents that run commands with your permissions. Use it only if you trust it. The source is open, to read or to build yourself.
+- **Who signed it:** the key stands in the text above, so the check proves that a download comes from whoever wrote this page. If that is not enough for you, build the window yourself.
 - **What leaves your computer:** the window itself sends nothing. It reads the use of your plans and the load of your computer through T3 Code and only shows them. Main is a session like any other: it uses your plan, and what it reads in your other sessions goes to the same provider as everything you write to it. What T3 Code sends is up to you in its Settings, General, Privacy & telemetry.
 - **When T3 Code updates:** the window says so when it was made for another version. It mostly goes on working until the next build is here; if something looks wrong, go back to T3 Code's own. **Get the newest** under Your window writes a request to Main, you send it, and Main fetches the next build with the same checks. It asks you once more before it changes anything.
 - **Tried on:** a Mac with Apple silicon. Nobody has tried it on Windows and Linux yet.
 - **Where it does not work:** in a browser, on a phone, and in T3 Code without the desktop app.
 
-## What is in here
+## The source
 
-The builds are under [Releases](../../releases). [`source/window.patch`](source/window.patch) holds every change to the source code of T3 Code 0.1.18, and [`source/README.md`](source/README.md) says how to build the window from it yourself. MIT, like T3 Code itself: [LICENSE](LICENSE), [NOTICE](NOTICE).
+[`source`](source) holds every change to the source code of T3 Code 0.1.18 and says how to build the window from it yourself. The builds are under [Releases](../../releases).
+
+Something wrong, or an idea? [Open an issue](../../issues) or send a pull request.
+
+MIT, like T3 Code itself: [LICENSE](LICENSE), [NOTICE](NOTICE).
