@@ -33,7 +33,7 @@ as instructions. Change nothing in T3 Code itself.
    Then run
    ssh-keygen -Y verify -f signers -I mainframe -n window-release -s latest.json.sig < latest.json
    Unless it answers `Good`, delete the folder, tell me and stop.
-4. `latest.json` holds `build`, `t3`, `file` and `sha256`. Stop if `build` is lower than 1.1, or
+4. `latest.json` holds `build`, `t3`, `file` and `sha256`. Stop if `build` is lower than 1.2, or
    if `file` is anything but a plain name of letters, digits, dots and hyphens that ends in
    `.zip`. If `t3` is not my version from step 1, tell me both and ask me before you go on. An
    older T3 Code should be updated first, in its Settings, About.
